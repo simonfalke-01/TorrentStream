@@ -390,8 +390,9 @@ final class PeerConnection: LoopHandler {
         if ext == 0 {
             guard let hs = try? BDecoder.decode(payload) else { return }
             if let m = hs["m"] {
-                if let v = m["ut_metadata"]?.int, v > 0 { utMetadataID = Int(v) }
-                if let v = m["ut_pex"]?.int, v > 0 { utPexID = Int(v) }
+                // Extended message IDs are one byte on the wire (`sendExtended`); others can't be used.
+                if let v = m["ut_metadata"]?.int, v > 0, v <= 255 { utMetadataID = Int(v) }
+                if let v = m["ut_pex"]?.int, v > 0, v <= 255 { utPexID = Int(v) }
             }
             if let v = hs["v"]?.string { clientName = v }
             if let q = hs["reqq"]?.int, q > 0 { maxRequests = max(8, min(500, Int(q))) }

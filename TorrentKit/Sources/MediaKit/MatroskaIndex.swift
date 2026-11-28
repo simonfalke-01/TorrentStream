@@ -97,7 +97,8 @@ public struct MatroskaIndex: KeyframeIndex {
 
         guard let cuesAt = cuesOffset ?? seeks[MKV.cues], let ch = try await r.header(at: cuesAt), ch.id == MKV.cues,
               let cb = try await r.payload(ch, limit: maxElementRead) else { throw MediaIndexError.noKeyframeIndex }
-        let keyframes = parseCues(cb, track: track.number, scale: scale, segmentStart: segStart)
+        // Cue positions past the end of the file are bogus (and would overflow the offset arithmetic below).
+        let keyframes = parseCues(cb, track: track.number, scale: scale, segmentStart: segStart).filter { $0.clusterOffset < fileLength }
         guard !keyframes.isEmpty else { throw MediaIndexError.noKeyframeIndex }
 
         return MatroskaIndex(video: track.video, trackNumber: track.number, duration: duration, timestampScale: scale,
@@ -120,7 +121,7 @@ public struct MatroskaIndex: KeyframeIndex {
                 if c.id == MKV.seekID { id = UInt32(truncatingIfNeeded: EBML.uint(b[c.data])) }
                 if c.id == MKV.seekPosition { position = Int64(clamping: EBML.uint(b[c.data])) }
             }
-            if let id = id, let p = position, seeks[id] == nil { seeks[id] = segmentStart + p }
+            if let id = id, let p = position, p <= Int64.max - segmentStart, seeks[id] == nil { seeks[id] = segmentStart + p }
         }
     }
 
@@ -210,11 +211,13 @@ public struct MatroskaIndex: KeyframeIndex {
                     switch p.id {
                     case MKV.cueTrack: t = Int(clamping: EBML.uint(b[p.data]))
                     case MKV.cueClusterPosition: cluster = Int64(clamping: EBML.uint(b[p.data]))
-                    case MKV.cueRelativePosition: relative = Int64(clamping: EBML.uint(b[p.data]))
+                    case MKV.cueRelativePosition:
+                        let v = EBML.uint(b[p.data])
+                        relative = v <= UInt64(Int32.max) ? Int64(v) : nil
                     default: break
                     }
                 }
-                if t == track, let cl = cluster { positions.append((segmentStart + cl, relative)) }
+                if t == track, let cl = cluster, cl <= Int64.max - segmentStart { positions.append((segmentStart + cl, relative)) }
             }
             guard let ticks = time, let p = positions.first else { continue }
             out.append(Keyframe(time: Double(ticks) * scale / 1e9, clusterOffset: p.cluster, relativeOffset: p.relative))
@@ -258,7 +261,7 @@ public struct MatroskaIndex: KeyframeIndex {
     }
 
     private func time(_ cluster: Int64, _ relative: Int16) -> Double {
-        Double(cluster + Int64(relative)) * timestampScale / 1e9
+        (Double(cluster) + Double(relative)) * timestampScale / 1e9
     }
 
     private func clusterTimestamp(_ cluster: ElementHeader, _ r: ByteReader, limit: Int64) async throws -> Int64 {

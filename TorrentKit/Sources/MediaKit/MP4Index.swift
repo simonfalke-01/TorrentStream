@@ -35,6 +35,7 @@ public struct MP4Index: KeyframeIndex {
                 moov = try await r.bytes(at: pos + headerLength, count: Int(size - headerLength))
                 break
             }
+            guard size <= fileLength - pos else { break }
             pos += size
         }
         guard let m = moov else { throw MediaIndexError.noKeyframeIndex }
@@ -53,7 +54,7 @@ public struct MP4Index: KeyframeIndex {
             guard let mdia = child(m, t, "mdia"), let hdlr = child(m, mdia, "hdlr"), hdlr.count >= 12,
                   fourCC(m, hdlr.lowerBound + 8) == "vide",
                   let mdhd = child(m, mdia, "mdhd"), let minf = child(m, mdia, "minf"), let stbl = child(m, minf, "stbl"),
-                  let stsd = child(m, stbl, "stsd") else { continue }
+                  let stsd = child(m, stbl, "stsd"), mdhd.count >= 20 else { continue }
             let v1 = m[mdhd.lowerBound] == 1
             let timescale = v1 ? be32(m, mdhd.lowerBound + 20) : be32(m, mdhd.lowerBound + 12)
             let mediaDuration = v1 ? be64(m, mdhd.lowerBound + 24) : UInt64(be32(m, mdhd.lowerBound + 16))
@@ -71,7 +72,7 @@ public struct MP4Index: KeyframeIndex {
             if let stco = child(m, stbl, "stco") {
                 chunkOffsets = entries(m, stco, width: 1).map { Int64($0[0]) }
             } else if let co64 = child(m, stbl, "co64") {
-                let n = Int(be32(m, co64.lowerBound + 4))
+                let n = co64.count >= 8 ? min(Int(be32(m, co64.lowerBound + 4)), (co64.count - 8) / 8) : 0
                 chunkOffsets = (0..<n).compactMap { i in
                     let at = co64.lowerBound + 8 + i * 8
                     return at + 8 <= co64.upperBound ? Int64(clamping: be64(m, at)) : nil
@@ -89,11 +90,12 @@ public struct MP4Index: KeyframeIndex {
                     sampleCount = n
                 }
             }
+            // The count of a uniform-size table is unchecked: no more samples than the file can hold.
+            if uniformSize > 0 { sampleCount = Int(min(Int64(sampleCount), fileLength / uniformSize)) }
             guard sampleCount > 0, !chunkOffsets.isEmpty, !chunks.isEmpty else { throw MediaIndexError.noKeyframeIndex }
             // 1-based sync sample numbers; every sample is one when there's no stss.
-            let sync: [Int] = child(m, stbl, "stss").map { r in entries(m, r, width: 1).map { Int($0[0]) } }
-                ?? Array(1...sampleCount)
-            guard !sync.isEmpty else { throw MediaIndexError.noKeyframeIndex }
+            let sync: [Int]? = child(m, stbl, "stss").map { r in entries(m, r, width: 1).map { Int($0[0]) } }
+            if let sync = sync, sync.isEmpty { throw MediaIndexError.noKeyframeIndex }
 
             // Presentation shift from the edit list: the first edit's media time, plus any leading empty edit.
             var shift: Int64 = 0
@@ -117,9 +119,9 @@ public struct MP4Index: KeyframeIndex {
                 }
             }
 
-            let wanted = Set(sync)
+            let wanted = sync.map(Set.init)
             var keyframes: [Keyframe] = []
-            keyframes.reserveCapacity(sync.count)
+            keyframes.reserveCapacity(sync?.count ?? 0)
             var sample = 1
             var decodeTime: Int64 = 0
             var sttsEntry = 0, sttsLeft = deltas.first?.count ?? 0
@@ -130,16 +132,18 @@ public struct MP4Index: KeyframeIndex {
                 var offset = chunkOffsets[chunk - 1]
                 for _ in 0..<chunks[chunkEntry].perChunk {
                     guard sample <= sampleCount else { break chunkLoop }
+                    // The rest of a chunk running past the end of the file is unusable (and would overflow `offset`).
+                    guard offset <= fileLength else { break }
                     let size = uniformSize > 0 ? uniformSize : sizes[sample - 1]
-                    if wanted.contains(sample) {
-                        let cts = decodeTime + (cttsEntry < compositions.count ? compositions[cttsEntry].offset : 0)
-                        let time = Double(cts - shift) / Double(timescale) + delay
+                    if wanted?.contains(sample) ?? true {
+                        let cts = decodeTime &+ (cttsEntry < compositions.count ? compositions[cttsEntry].offset : 0)
+                        let time = (Double(cts) - Double(shift)) / Double(timescale) + delay
                         keyframes.append(Keyframe(time: time, clusterOffset: offset, relativeOffset: nil, size: size))
                     }
                     offset += size
                     // Advance the time tables.
                     while sttsLeft == 0, sttsEntry + 1 < deltas.count { sttsEntry += 1; sttsLeft = deltas[sttsEntry].count }
-                    if sttsEntry < deltas.count { decodeTime += deltas[sttsEntry].delta; sttsLeft -= 1 }
+                    if sttsEntry < deltas.count { decodeTime &+= deltas[sttsEntry].delta; sttsLeft -= 1 }
                     if cttsEntry < compositions.count {
                         cttsLeft -= 1
                         while cttsLeft <= 0, cttsEntry + 1 < compositions.count { cttsEntry += 1; cttsLeft = compositions[cttsEntry].count }
@@ -212,7 +216,7 @@ public struct MP4Index: KeyframeIndex {
             } else if size == 0 {
                 size = range.upperBound - i
             }
-            guard size >= header, i + size <= range.upperBound else { break }
+            guard size >= header, size <= range.upperBound - i else { break }
             out.append((fourCC(b, i + 4), (i + header)..<(i + size)))
             i += size
         }

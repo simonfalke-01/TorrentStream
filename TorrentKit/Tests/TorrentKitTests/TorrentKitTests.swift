@@ -91,6 +91,62 @@ final class TorrentKitTests: XCTestCase {
                        [true, false, true, false, false, false, false, false, true])
     }
 
+    /// Lengths that overflow the total are rejected instead of trapping.
+    func testOverflowingFileLengthsAreRejected() {
+        let info = BValue.dict([
+            "name": .str("x"), "piece length": .int(16384), "pieces": .bytes(Data(count: 20)),
+            "files": .list([.dict(["length": .int(Int64.max), "path": .list([.str("a")])]),
+                            .dict(["length": .int(Int64.max), "path": .list([.str("b")])])]),
+        ])
+        XCTAssertThrowsError(try TorrentInfo(rawInfo: info.encoded()))
+        let single = BValue.dict(["name": .str("x"), "piece length": .int(16384), "pieces": .bytes(Data(count: 20)),
+                                  "length": .int(Int64.max - 1)])
+        XCTAssertThrowsError(try TorrentInfo(rawInfo: single.encoded()))
+    }
+
+    /// Peer-controlled metadata piece numbers and out-of-range reads don't trap.
+    func testMalformedRequestsDoNotTrap() throws {
+        let (data, _) = makeTorrent(files: [("a.mkv", 50_000)], pieceLength: 16384)
+        let (client, torrent, dir) = try makeIdleTorrent(data)
+        defer { client.shutdown(); try? FileManager.default.removeItem(at: dir) }
+        torrent.lock.lock()
+        XCTAssertNil(torrent.metadataPieceReplyLocked(Int.max))
+        XCTAssertNil(torrent.metadataPieceReplyLocked(-1))
+        XCTAssertNotNil(torrent.metadataPieceReplyLocked(0))
+        torrent.lock.unlock()
+        XCTAssertThrowsError(try torrent.readData(fileIndex: 5, offset: 0, length: 1))
+        XCTAssertThrowsError(try torrent.waitForData(fileIndex: 0, offset: -1, length: 1, readerID: UUID(), timeout: 0.01))
+    }
+
+    /// Range headers the server can't parse are ignored (200, whole file) rather than trapping or claiming a 206;
+    /// an empty file is served as an empty 200.
+    func testMalformedRangeHeaders() throws {
+        let (data, _) = makeTorrent(files: [("empty.mkv", 0), ("a.mkv", 50_000)], pieceLength: 16384)
+        let (client, torrent, dir) = try makeIdleTorrent(data)
+        defer { client.shutdown(); try? FileManager.default.removeItem(at: dir) }
+        let path = client.streamURL(for: torrent, fileIndex: 1, fileName: "a.mkv").path
+        for range in ["", ",", "-", "abc-"] {
+            let (s, head, _) = try openStream(port: client.streamingPort, path: path, range: range)
+            s.close()
+            XCTAssertEqual(head[":status"], "HTTP/1.1 200 OK", "bytes=\(range)")
+            XCTAssertEqual(head["content-length"], "50000", "bytes=\(range)")
+            XCTAssertNil(head["content-range"], "bytes=\(range)")
+        }
+        let (s, head, _) = try openStream(port: client.streamingPort, path: "?", range: "0-1")
+        s.close()
+        XCTAssertEqual(head[":status"], "HTTP/1.1 404 Not Found")
+
+        let empty = client.streamURL(for: torrent, fileIndex: 0, fileName: "empty.mkv")
+        let exp = expectation(description: "empty")
+        var http: HTTPURLResponse?
+        URLSession.shared.dataTask(with: URLRequest(url: empty, timeoutInterval: 10)) { _, r, _ in
+            http = r as? HTTPURLResponse; exp.fulfill()
+        }.resume()
+        wait(for: [exp], timeout: 15)
+        XCTAssertEqual(http?.statusCode, 200)
+        XCTAssertEqual(http?.value(forHTTPHeaderField: "Content-Length"), "0")
+    }
+
     /// End-to-end over loopback: a fake seeder serves pieces to the engine, and the local HTTP server
     /// streams a byte range from the middle of the second file.
     func testStreamingFromLocalSeeder() throws {

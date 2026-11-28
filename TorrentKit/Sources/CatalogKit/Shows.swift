@@ -316,15 +316,18 @@ public final class ShowCatalog: @unchecked Sendable {
     /// How long a search waits for adult titles once the main answer is in.
     static let adultWait: TimeInterval = 1.2
 
-    /// Both lists, each show once. Titles the query names exactly come first, then ones it starts, then the rest,
-    /// each group in the order found.
+    /// Both lists, each show once. Shows whose title the query names exactly come first, then ones whose title it
+    /// starts, then ones that go by it as another name, then the rest, each group in the order found. Another name
+    /// alone doesn't lift a show above ones titled after the query: Onigiri is also called Demon Slayer, and AniList
+    /// lists it first.
     static func merged(main: [Show], adult: [Show], query: String) -> [Show] {
         let q = ReleaseName.normalize(query)
         func rank(_ s: Show) -> Int {
-            let names = ([s.title] + s.names).map(ReleaseName.normalize)
-            if names.contains(q) { return 0 }
-            if names.contains(where: { $0.hasPrefix(q) }) { return 1 }
-            return 2
+            let titles = [s.title, s.romaji, s.english].compactMap { $0 }.map(ReleaseName.normalize)
+            if titles.contains(q) { return 0 }
+            if titles.contains(where: { $0.hasPrefix(q) }) { return 1 }
+            if s.synonyms.map(ReleaseName.normalize).contains(q) { return 2 }
+            return 3
         }
         var seen = Set<Int>()
         let all = (main + adult).filter { seen.insert($0.id).inserted }
@@ -611,6 +614,24 @@ public final class ShowCatalog: @unchecked Sendable {
         var parent: Int?
         /// Episode number to title and thumbnail, from streaming services.
         var streaming: [Int: (title: String?, thumbnail: URL?)]
+        /// A movie, OVA or special between this season and the one before or after it, when there's no season
+        /// straight before or after (Konosuba 2, then the Legend of Crimson movie, then Konosuba 3).
+        var bridgePrequel: Int? = nil
+        var bridgeSequel: Int? = nil
+    }
+
+    /// The season before or after `current`: the one AniList links straight to, else the one beyond a movie, OVA or
+    /// special in between, when that season links back through it.
+    static func neighbour(of current: Node, forward: Bool, known: [Int: Node]) -> (id: Int, bridge: Int?)? {
+        if let id = forward ? current.sequel : current.prequel { return (id, nil) }
+        guard let b = forward ? current.bridgeSequel : current.bridgePrequel, let bn = known[b],
+              let id = forward ? bn.sequel : bn.prequel, id != current.show.id else { return nil }
+        return (id, b)
+    }
+
+    /// A season reached through `bridge` links back through it (or straight to `from`), so it's the same series.
+    static func linksBack(_ n: Node, to from: Node, through bridge: Int, forward: Bool) -> Bool {
+        (forward ? n.bridgePrequel : n.bridgeSequel) == bridge || (forward ? n.prequel : n.sequel) == from.show.id
     }
 
     /// Prequels (`forward` false, nearest first) or sequels of `start`, one request per two seasons not yet known.
@@ -619,9 +640,16 @@ public final class ShowCatalog: @unchecked Sendable {
         var out: [Node] = []
         var visited: Set<Int> = [start.show.id]
         var current = start
-        while out.count < 23, let id = forward ? current.sequel : current.prequel, visited.insert(id).inserted {
-            if known[id] == nil { known.merge(try await nodes(id).nodes) { old, _ in old } }
-            guard let n = known[id] else { throw CatalogError.unreadable }
+        while out.count < 23 {
+            if (forward ? current.sequel : current.prequel) == nil,
+               let b = forward ? current.bridgeSequel : current.bridgePrequel, known[b] == nil {
+                // Best effort: a bridge that can't be read ends the chain rather than failing the page.
+                if let more = try? await nodes(b).nodes { known.merge(more) { old, _ in old } }
+            }
+            guard let next = Self.neighbour(of: current, forward: forward, known: known), visited.insert(next.id).inserted else { break }
+            if known[next.id] == nil { known.merge(try await nodes(next.id).nodes) { old, _ in old } }
+            guard let n = known[next.id] else { throw CatalogError.unreadable }
+            if let b = next.bridge, !Self.linksBack(n, to: current, through: b, forward: forward) { break }
             if forward && n.show.isUpcoming && n.show.nextAiringAt == nil { break }
             out.append(n)
             current = n
@@ -692,8 +720,8 @@ public final class ShowCatalog: @unchecked Sendable {
         for forward in [false, true] {
             var visited: Set<Int> = [start.show.id]
             var current = start
-            while let id = forward ? current.sequel : current.prequel, visited.insert(id).inserted {
-                guard let n = known[id] else { return true }
+            while let next = neighbour(of: current, forward: forward, known: known), visited.insert(next.id).inserted {
+                guard let n = known[next.id] else { return true }
                 current = n
             }
         }
@@ -704,9 +732,9 @@ public final class ShowCatalog: @unchecked Sendable {
         // A show the user opened always loads, even one AniList flags adult (Interspecies Reviewers); only lists filter those.
         guard let show = show(m, allowAdult: true), m["relations"] != nil else { return nil }
         let edges = ((m["relations"] as? [String: Any])?["edges"] as? [[String: Any]]) ?? []
-        func related(_ type: String) -> Int? {
+        func related(_ type: String, formats: Set<String> = seasonFormats) -> Int? {
             let nodes = edges.filter { $0["relationType"] as? String == type }.compactMap { $0["node"] as? [String: Any] }
-                .filter { seasonFormats.contains($0["format"] as? String ?? "") }
+                .filter { formats.contains($0["format"] as? String ?? "") }
             let sorted = nodes.sorted { startKey($0) < startKey($1) }
             return (type == "PREQUEL" ? sorted.last : sorted.first)?["id"] as? Int
         }
@@ -715,10 +743,13 @@ public final class ShowCatalog: @unchecked Sendable {
             $0["relationType"] as? String == "PARENT"
                 && animeFormats.contains((($0["node"] as? [String: Any])?["format"] as? String) ?? "")
         }.flatMap { ($0["node"] as? [String: Any])?["id"] as? Int }
-        return Node(show: show, prequel: related("PREQUEL"), sequel: related("SEQUEL"), parent: parent, streaming: streaming)
+        return Node(show: show, prequel: related("PREQUEL"), sequel: related("SEQUEL"), parent: parent, streaming: streaming,
+                    bridgePrequel: related("PREQUEL", formats: bridgeFormats), bridgeSequel: related("SEQUEL", formats: bridgeFormats))
     }
 
     private static let animeFormats: Set<String> = ["TV", "TV_SHORT", "ONA", "OVA", "SPECIAL", "MOVIE"]
+    /// What can stand between two seasons.
+    private static let bridgeFormats: Set<String> = ["MOVIE", "OVA", "SPECIAL"]
 
     private static func startKey(_ m: [String: Any]) -> Int {
         let d = m["startDate"] as? [String: Any]
@@ -981,8 +1012,10 @@ public final class ShowCatalog: @unchecked Sendable {
                 throw CatalogError.rateLimited
             }
             if http.statusCode == 429, attempt == 0 {
-                let wait = Double(http.value(forHTTPHeaderField: "Retry-After") ?? "") ?? 5
-                try await Task.sleep(nanoseconds: UInt64(min(wait, 30) * 1_000_000_000))
+                // A negative, NaN or date-style value would crash the conversion or wait forever: 1 to 30 seconds.
+                let asked = Double(http.value(forHTTPHeaderField: "Retry-After") ?? "") ?? 5
+                let wait = asked.isFinite ? min(max(asked, 1), 30) : 5
+                try await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
                 continue
             }
             guard (200..<300).contains(http.statusCode) else { throw CatalogError.http(http.statusCode) }

@@ -340,6 +340,160 @@ final class SourceKitTests: XCTestCase {
         XCTAssertEqual(EpisodeFilePicker.pick(plain, season: 1, episode: 2, absolute: 2, seasonEpisodes: 4, special: true), 2)
     }
 
+    static let kaguya: ShowDetails = {
+        let s1 = Show(id: 101921, title: "Kaguya-sama: Love is War", romaji: "Kaguya-sama wa Kokurasetai: Tensaitachi no Renai Zunousen",
+                      english: "Kaguya-sama: Love is War", synonyms: ["Kaguya-sama wa Kokurasetai: Tensai-tachi no Renai Zunousen"],
+                      format: "TV", status: "FINISHED", episodes: 12)
+        let s2 = Show(id: 112641, title: "Kaguya-sama: Love is War?", romaji: "Kaguya-sama wa Kokurasetai?: Tensaitachi no Renai Zunousen",
+                      english: "Kaguya-sama: Love is War?", synonyms: ["Kaguya-sama wa Kokurasetai: Tensai-tachi no Renai Zunousen 2"],
+                      format: "TV", status: "FINISHED", episodes: 12)
+        let s3 = Show(id: 125367, title: "Kaguya-sama: Love is War -Ultra Romantic-", romaji: "Kaguya-sama wa Kokurasetai: Ultra Romantic",
+                      english: "Kaguya-sama: Love is War -Ultra Romantic-", synonyms: ["Kaguya-sama wa Kokurasetai 3rd Season"],
+                      format: "TV", status: "FINISHED", episodes: 13)
+        return ShowDetails(show: s1, seasons: [season(s1, 1, offset: 0), season(s2, 2, offset: 12), season(s3, 3, offset: 24)])
+    }()
+
+    /// A bare series name is the first season, and releases that drop the subtitle are searched for.
+    func testBareSeriesNameIsTheFirstSeason() {
+        let k = Self.kaguya
+        let bare = "[HorribleSubs] Kaguya-sama wa Kokurasetai - 05 [1080p].mkv"
+        XCTAssertNotNil(match(bare, k, 1, 5))
+        XCTAssertNil(match(bare, k, 3, 5))
+        XCTAssertNotNil(match("[SubsPlease] Kaguya-sama wa Kokurasetai S3 - 05 (1080p) [2A95851B].mkv", k, 3, 5))
+        XCTAssertNotNil(match("[Erai-raws] Kaguya-sama wa Kokurasetai - Ultra Romantic - 05 [1080p][Multiple Subtitle].mkv", k, 3, 5))
+        XCTAssertNil(match("[Erai-raws] Kaguya-sama wa Kokurasetai - Ultra Romantic - 05 [1080p][Multiple Subtitle].mkv", k, 1, 5))
+        XCTAssertNotNil(match("[HorribleSubs] Kaguya-sama wa Kokurasetai S2 - 05 [1080p].mkv", k, 2, 5))
+        let q1 = SourceFinder.queries(details: k, season: k.seasons[0], episode: k.seasons[0].episodes[4]).map(\.text)
+        XCTAssertTrue(q1.contains("Kaguya sama wa Kokurasetai 05"), "\(q1)")
+        let q3 = SourceFinder.queries(details: k, season: k.seasons[2], episode: k.seasons[2].episodes[4]).map(\.text)
+        XCTAssertTrue(q3.contains("Kaguya sama wa Kokurasetai (05|29)"), "\(q3)")
+        XCTAssertEqual(q3.first, "Kaguya sama wa Kokurasetai Ultra Romantic (05|29)", "the season's own name stays first")
+    }
+
+    /// Another series that shares the name, a compilation and a one-file recap aren't the season.
+    func testRejectsOtherSeriesAndRecaps() {
+        let sg = Show(id: 9253, title: "Steins;Gate", romaji: "Steins;Gate", english: "Steins;Gate", format: "TV", status: "FINISHED", episodes: 24)
+        let steins = ShowDetails(show: sg, seasons: [Self.season(sg, 1, offset: 0)])
+        XCTAssertNil(match("[MTBB] Steins;Gate 0 (BD 1080p) | Steins;Gate Zero S1", steins, 1, 1))
+        XCTAssertNotNil(match("[MTBB] Steins;Gate S1 (BD 1080p)", steins, 1, 1))
+        XCTAssertNotNil(match("[SubsPlease] Steins;Gate - 12 (1080p).mkv", steins, 1, 12))
+
+        let mob = Show(id: 21507, title: "Mob Psycho 100", romaji: "Mob Psycho 100", format: "TV", status: "FINISHED", episodes: 12)
+        XCTAssertNotNil(match("[Group] Mob Psycho 100 - 05 [1080p].mkv", ShowDetails(show: mob, seasons: [Self.season(mob, 1, offset: 0)]), 1, 5))
+
+        let csm = Show(id: 127230, title: "Chainsaw Man", romaji: "Chainsaw Man", english: "Chainsaw Man", format: "TV", status: "FINISHED", episodes: 12)
+        let chainsaw = ShowDetails(show: csm, seasons: [Self.season(csm, 1, offset: 0)])
+        XCTAssertNil(match("[SubsPlease] Chainsaw Man - The Compilation - 01 (1080p) [39BF1CBB].mkv", chainsaw, 1, 1))
+        XCTAssertNotNil(match("[SubsPlease] Chainsaw Man - 01 (1080p) [FE86A50F].mkv", chainsaw, 1, 1))
+
+        let j1 = Show(id: 113415, title: "Jujutsu Kaisen", romaji: "Jujutsu Kaisen", english: "Jujutsu Kaisen", format: "TV", status: "FINISHED", episodes: 24)
+        let j2 = Show(id: 145064, title: "Jujutsu Kaisen Season 2", romaji: "Jujutsu Kaisen 2nd Season", english: "Jujutsu Kaisen Season 2",
+                      format: "TV", status: "FINISHED", episodes: 23)
+        let jjk = ShowDetails(show: j1, seasons: [Self.season(j1, 1, offset: 0), Self.season(j2, 2, offset: 24)])
+        XCTAssertNil(match("[SubsPlease] Jujutsu Kaisen - Kaigyoku Gyokusetsu (1080p) [C891D2DC].mkv", jjk, 2, 5))
+        XCTAssertNil(match("[SubsPlease] Jujutsu Kaisen 0 (1080p) [ABCD1234].mkv", jjk, 1, 1))
+        XCTAssertEqual(match("[SubsPlease] Jujutsu Kaisen (25-47) (1080p) [Batch]", jjk, 2, 5)?.isBatch, true)
+        XCTAssertEqual(match("[SubsPlease] Jujutsu Kaisen - 29 (1080p) [ECD3B6E7].mkv", jjk, 2, 5)?.isBatch, false)
+    }
+
+    static let reZero: ShowDetails = {
+        let s1 = Show(id: 21355, title: "Re:ZERO -Starting Life in Another World-", romaji: "Re:Zero kara Hajimeru Isekai Seikatsu",
+                      english: "Re:ZERO -Starting Life in Another World-", format: "TV", status: "FINISHED", episodes: 25)
+        let s2 = Show(id: 108632, title: "Re:ZERO -Starting Life in Another World- Season 2", romaji: "Re:Zero kara Hajimeru Isekai Seikatsu 2nd Season",
+                      english: "Re:ZERO -Starting Life in Another World- Season 2", format: "TV", status: "FINISHED", episodes: 13)
+        let s2b = Show(id: 119661, title: "Re:ZERO -Starting Life in Another World- Season 2 Part 2",
+                       romaji: "Re:Zero kara Hajimeru Isekai Seikatsu 2nd Season Part 2",
+                       english: "Re:ZERO -Starting Life in Another World- Season 2 Part 2", format: "TV", status: "FINISHED", episodes: 12)
+        let s3 = Show(id: 163134, title: "Re:ZERO -Starting Life in Another World- Season 3", romaji: "Re:Zero kara Hajimeru Isekai Seikatsu 3rd Season",
+                      english: "Re:ZERO -Starting Life in Another World- Season 3", format: "TV", status: "FINISHED", episodes: 16)
+        return ShowDetails(show: s1, seasons: [season(s1, 1, offset: 0), season(s2, 2, offset: 25), season(s2b, 3, offset: 38),
+                                               season(s3, 4, offset: 50)])
+    }()
+
+    static let spyFamily: ShowDetails = {
+        let s1 = Show(id: 140960, title: "SPY x FAMILY", romaji: "SPY×FAMILY", english: "SPY x FAMILY", format: "TV", status: "FINISHED", episodes: 12)
+        let p2 = Show(id: 142838, title: "SPY x FAMILY Cour 2", romaji: "SPY×FAMILY Part 2", english: "SPY x FAMILY Cour 2",
+                      format: "TV", status: "FINISHED", episodes: 13)
+        let s2 = Show(id: 158927, title: "SPY x FAMILY Season 2", romaji: "SPY×FAMILY Season 2", english: "SPY x FAMILY Season 2",
+                      format: "TV", status: "FINISHED", episodes: 12)
+        return ShowDetails(show: s1, seasons: [season(s1, 1, offset: 0), season(p2, 2, offset: 12), season(s2, 3, offset: 25)])
+    }()
+
+    static let demonSlayer: ShowDetails = {
+        let s1 = Show(id: 101922, title: "Demon Slayer: Kimetsu no Yaiba", romaji: "Kimetsu no Yaiba", english: "Demon Slayer: Kimetsu no Yaiba",
+                      synonyms: ["KnY"], format: "TV", status: "FINISHED", episodes: 26)
+        let s2 = Show(id: 142329, title: "Demon Slayer: Kimetsu no Yaiba Mugen Train Arc", romaji: "Kimetsu no Yaiba: Mugen Ressha-hen (TV)",
+                      english: "Demon Slayer: Kimetsu no Yaiba Mugen Train Arc", synonyms: ["KnY 2", "Demon Slayer: Kimetsu no Yaiba season 2"],
+                      format: "TV", status: "FINISHED", episodes: 7)
+        let s3 = Show(id: 142329 + 1, title: "Demon Slayer: Kimetsu no Yaiba Entertainment District Arc", romaji: "Kimetsu no Yaiba: Yuukaku-hen",
+                      english: "Demon Slayer: Kimetsu no Yaiba Entertainment District Arc", synonyms: ["KnY 2"],
+                      format: "TV", status: "FINISHED", episodes: 11)
+        return ShowDetails(show: s1, seasons: [season(s1, 1, offset: 0), season(s2, 2, offset: 26), season(s3, 3, offset: 33)])
+    }()
+
+    /// A title naming an entry counts that entry's episodes, even where releases counting the season on number it later.
+    func testEntryNamedTitlesCountTheirOwnEpisodes() {
+        let ds = Self.demonSlayer
+        XCTAssertEqual(SourceMatcher.numbering(ds, ds.seasons[2]), SourceMatcher.Numbering(season: 2, offset: 7))
+        XCTAssertNotNil(match("[SubsPlease] Kimetsu no Yaiba - Yuukaku-hen - 02 (1080p) [86B6939A].mkv", ds, 3, 2))
+        XCTAssertNil(match("[SubsPlease] Kimetsu no Yaiba - Yuukaku-hen - 09 (1080p) [54F873EC].mkv", ds, 3, 2))
+        XCTAssertNotNil(match("Demon.Slayer.Kimetsu.no.Yaiba.S02E09.1080p.WEB.H264", ds, 3, 2))
+        XCTAssertNil(match("[Group] Kimetsu no Yaiba - Yuukaku-hen - 08 ~ 11 [1080p]", ds, 3, 2))
+        XCTAssertEqual(match("[Erai-raws] Kimetsu no Yaiba - Yuukaku Hen - 01 ~ 11 [1080p][HEVC][BATCH]", ds, 3, 2)?.isBatch, true)
+        // Past the arc's eleven, a number can only be counted on.
+        XCTAssertNotNil(match("[Group] Kimetsu no Yaiba - Yuukaku-hen - 12 [1080p].mkv", ds, 3, 5))
+    }
+
+    /// A season AniList splits into parts is one season to releases, and the seasons after are numbered so.
+    func testSeasonsSplitIntoParts() {
+        let z = Self.reZero
+        XCTAssertEqual(z.seasons.map { SourceMatcher.numbering(z, $0) }.map { [$0.season, $0.offset] }, [[1, 0], [2, 0], [2, 13], [3, 0]])
+        // Season 2 Part 2 is S02E14 on.
+        XCTAssertNotNil(match("[Group] Re Zero kara Hajimeru Isekai Seikatsu S02E14 [1080p].mkv", z, 3, 1))
+        XCTAssertNil(match("[Group] Re Zero kara Hajimeru Isekai Seikatsu S02E14 [1080p].mkv", z, 2, 1))
+        XCTAssertNotNil(match("[Erai-raws] Re Zero kara Hajimeru Isekai Seikatsu 2nd Season - 14 [1080p].mkv", z, 3, 1))
+        XCTAssertNotNil(match("[Erai-raws] Re Zero kara Hajimeru Isekai Seikatsu 2nd Season Part 2 - 01 [1080p].mkv", z, 3, 1))
+        XCTAssertNil(match("[Erai-raws] Re Zero kara Hajimeru Isekai Seikatsu 2nd Season - 01 [1080p].mkv", z, 3, 1))
+        // Season 3 is S03, though it's the fourth entry.
+        let s3 = "[LostYears] Re: ZERO, Starting Life in Another World - S03E02 (CR WEB-DL 1080p x264 E-AC-3)"
+        XCTAssertNotNil(match(s3, z, 4, 2))
+        XCTAssertNil(match(s3, z, 3, 2))
+        XCTAssertNil(match("[FLE] Re ZERO Starting Life in Another World - S03 (WEB 1080p H.264 E-AC-3) [Dual Audio]", z, 3, 2))
+        XCTAssertEqual(match("[FLE] Re ZERO Starting Life in Another World - S03 (WEB 1080p H.264 E-AC-3) [Dual Audio]", z, 4, 2)?.isBatch, true)
+        XCTAssertEqual(match("[Judas] Re Zero kara Hajimeru Isekai Seikatsu S2 (01-25) [1080p] (Batch)", z, 3, 4)?.isBatch, true)
+        XCTAssertTrue(SourceFinder.queries(details: z, season: z.seasons[2], episode: z.seasons[2].episodes[0]).map(\.text)
+            .contains("Re Zero kara Hajimeru Isekai Seikatsu (01|14|39)"))
+
+        let sf = Self.spyFamily
+        XCTAssertEqual(sf.seasons.map { SourceMatcher.numbering(sf, $0) }.map { [$0.season, $0.offset] }, [[1, 0], [1, 12], [2, 0]])
+        XCTAssertNotNil(match("[SubsPlease] Spy x Family - 13 (1080p) [ABCD1234].mkv", sf, 2, 1))
+        XCTAssertNil(match("[SubsPlease] Spy x Family S2 - 01 (1080p) [ABCD1234].mkv", sf, 2, 1))
+        XCTAssertNotNil(match("[SubsPlease] Spy x Family S2 - 01 (1080p) [ABCD1234].mkv", sf, 3, 1))
+        XCTAssertNil(match("[SubsPlease] Spy x Family S2 (01-12) (1080p) [Batch]", sf, 2, 1))
+
+        // A number below the season before is a part's ("To the Top 2" is the fourth season's second part).
+        let hq = [("Haikyuu!!", "HAIKYU!!"), ("Haikyuu!! Second Season", "HAIKYU!! 2nd Season"),
+                  ("Haikyuu!! Karasuno Koukou vs Shiratorizawa Gakuen Koukou", "HAIKYU!! 3rd Season"),
+                  ("Haikyuu!! TO THE TOP", "HAIKYU!! TO THE TOP"), ("Haikyuu!! TO THE TOP 2", "HAIKYU!! TO THE TOP Part 2")]
+            .enumerated().map { i, n in Show(id: i + 1, title: n.1, romaji: n.0, english: n.1, format: "TV", status: "FINISHED", episodes: 12) }
+        let haikyuu = ShowDetails(show: hq[0], seasons: hq.enumerated().map { Self.season($1, $0 + 1, offset: $0 * 12) })
+        XCTAssertEqual(haikyuu.seasons.map { SourceMatcher.numbering(haikyuu, $0) }.map { [$0.season, $0.offset] },
+                       [[1, 0], [2, 0], [3, 0], [4, 0], [4, 12]])
+
+        typealias F = EpisodeFilePicker.File
+        let pack = (1...25).map { F(index: $0, path: "Re Zero S2/Re Zero kara Hajimeru Isekai Seikatsu S02E\(String(format: "%02d", $0)).mkv", length: 500) }
+        let n3 = SourceMatcher.numbering(z, z.seasons[2])
+        XCTAssertEqual(EpisodeFilePicker.pick(pack, season: n3.season, episode: 1, offset: n3.offset, absolute: 39, seasonEpisodes: 12), 14)
+        let n2 = SourceMatcher.numbering(z, z.seasons[1])
+        XCTAssertEqual(EpisodeFilePicker.pick(pack, season: n2.season, episode: 1, offset: n2.offset, absolute: 26, seasonEpisodes: 13), 1)
+        // A pack of only the second part, numbered from 1.
+        let part = (1...12).map { F(index: $0, path: "[Erai-raws] Re Zero 2nd Season Part 2 - 01 ~ 12/[Erai-raws] Re Zero kara Hajimeru Isekai Seikatsu 2nd Season Part 2 - \(String(format: "%02d", $0)).mkv", length: 500) }
+        XCTAssertEqual(EpisodeFilePicker.pick(part, season: n3.season, episode: 3, offset: n3.offset, absolute: 41, seasonEpisodes: 12), 3)
+        // The third season's pack doesn't hold the second's part 2.
+        let third = (1...16).map { F(index: $0, path: "Re Zero S3/Re Zero S03E\(String(format: "%02d", $0)).mkv", length: 500) }
+        XCTAssertNil(EpisodeFilePicker.pick(third, season: n3.season, episode: 2, offset: n3.offset, absolute: 40, seasonEpisodes: 12))
+    }
+
     /// Hits Nyaa and Sukebei. Run with NYAA_LIVE=1.
     func testLiveSpecials() async throws {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["NYAA_LIVE"] == "1")

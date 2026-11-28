@@ -415,7 +415,7 @@ final class DownloadsModel: ObservableObject {
                              isMovie: Bool) -> (torrent: Torrent, file: TorrentFile, release: DownloadRelease)? {
         for pack in library.packs(show: d.show.id) {
             guard let info = app.sourceInfo(pack.infoHash) ?? app.client.torrent(infoHashHex: pack.infoHash)?.torrentInfo,
-                  let f = ShowsModel.pickFile(info, s, e, isMovie: isMovie),
+                  let f = ShowsModel.pickFile(info, d, s, e, isMovie: isMovie),
                   let t = app.sourceTorrent(pack.infoHash) else { continue }
             var rel = pack
             rel.fileIndex = f.index

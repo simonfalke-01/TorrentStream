@@ -79,7 +79,9 @@ public struct TorrentInfo {
                 let attr = f["attr"]?.string ?? ""
                 let padding = attr.contains("p") || path.last!.hasPrefix("_____padding_file")
                 files.append(TorrentFile(index: i, path: path, length: len, offset: offset, isPadding: padding))
-                offset += len
+                let (sum, overflow) = offset.addingReportingOverflow(len)
+                guard !overflow else { throw TorrentError.invalidTorrent("total length too large") }
+                offset = sum
             }
         } else {
             isSingleFile = true
@@ -89,6 +91,7 @@ public struct TorrentInfo {
         }
         self.files = files
         totalLength = offset
+        guard totalLength <= Int64.max - Int64(pieceLength) else { throw TorrentError.invalidTorrent("total length too large") }
         let expectedPieces = (totalLength + Int64(pieceLength) - 1) / Int64(pieceLength)
         guard expectedPieces == Int64(pieceHashes.count) else {
             throw TorrentError.invalidTorrent("piece count mismatch (\(pieceHashes.count) vs \(expectedPieces))")

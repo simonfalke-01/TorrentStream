@@ -200,7 +200,7 @@ final class StreamServer {
             try sendHead(sock, status: "204 No Content", headers: [("Connection", "close")])
             return false
         }
-        let parts = req.path.split(separator: "?")[0].split(separator: "/").map(String.init)
+        let parts = (req.path.split(separator: "?").first ?? "").split(separator: "/").map(String.init)
         guard parts.count >= 3, parts[0] == "stream", let fileIndex = Int(parts[2]),
               let torrent = client?.torrent(infoHashHex: parts[1].lowercased()) else {
             try sendError(sock, "404 Not Found"); return false
@@ -216,17 +216,26 @@ final class StreamServer {
         var end: Int64 = total - 1
         var partial = false
         if let range = req.headers["range"], range.hasPrefix("bytes=") {
-            let spec = range.dropFirst(6).split(separator: ",")[0]
+            let spec = range.dropFirst(6).split(separator: ",").first ?? ""
             let se = spec.split(separator: "-", omittingEmptySubsequences: false).map { $0.trimmingCharacters(in: .whitespaces) }
+            // An unparseable Range is ignored (full 200 response), per RFC 9110.
             if se.count == 2 {
                 if se[0].isEmpty, let suffix = Int64(se[1]) {
                     start = max(0, total - suffix)
+                    partial = true
                 } else if let s = Int64(se[0]) {
                     start = s
                     if let e = Int64(se[1]) { end = min(e, total - 1) }
+                    partial = true
                 }
-                partial = true
             }
+        }
+        if total == 0 && !partial {
+            try sendHead(sock, status: "200 OK", headers: [
+                ("Content-Type", StreamServer.mimeType(for: file.fileExtension)),
+                ("Accept-Ranges", "bytes"), ("Content-Length", "0"), ("Connection", "keep-alive"),
+            ])
+            return true
         }
         if total == 0 || start >= total || start > end {
             try sendHead(sock, status: "416 Range Not Satisfiable",

@@ -129,7 +129,9 @@ struct MatroskaLayout: Equatable {
                 if child.id == seekIDID { id = UInt32(truncatingIfNeeded: uint(b, child.dataStart, cs)) }
                 if child.id == seekPositionID { position = Int64(truncatingIfNeeded: uint(b, child.dataStart, cs)) }
             }
-            if let id, let position, position >= 0 { layout.seekEntries[id] = layout.segmentStart + position }
+            if let id, let position, position >= 0, position <= Int64.max - layout.segmentStart {
+                layout.seekEntries[id] = layout.segmentStart + position
+            }
         }
     }
 

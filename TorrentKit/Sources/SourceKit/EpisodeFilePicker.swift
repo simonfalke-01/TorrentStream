@@ -35,34 +35,44 @@ public enum EpisodeFilePicker {
 
     /// The file playing an episode, or nil when none can be told apart.
     /// - Parameters:
-    ///   - season: Season number in the catalog.
-    ///   - episode: Episode number within the season.
+    ///   - season: The season releases call it (`SourceMatcher.numbering`).
+    ///   - episode: Episode number within the catalog's entry.
+    ///   - offset: The season's episodes in entries before this one, when AniList splits it into parts: the first
+    ///     episode of "Season 2 Part 2" is S02E14 in a pack of the season.
     ///   - absolute: Episode number counted from the start of the show.
     ///   - seasonEpisodes: Episodes in the season, for packs whose files carry no numbers.
     ///   - special: the episode is an OVA or special (`SourceMatcher.isSideEntry`), found among a pack's specials.
-    public static func pick(_ files: [File], season: Int, episode: Int, absolute: Int, seasonEpisodes: Int?,
+    public static func pick(_ files: [File], season: Int, episode: Int, offset: Int = 0, absolute: Int, seasonEpisodes: Int?,
                             isMovie: Bool = false, special: Bool = false) -> Int? {
         if special && !isMovie { return pickSpecial(files, episode: episode, count: seasonEpisodes) }
         let vids = videos(files)
         if isMovie { return (vids.isEmpty ? files : vids).max { $0.length < $1.length }?.index }
         if vids.count == 1 { return vids[0].index }
 
-        var exact: [File] = [], loose: [File] = []
+        // Best first: numbered within the season or from the show's start; counted on through the season; numbered
+        // within a pack of only this part ("... Part 2 - 01"); numbered with no season.
+        let inSeason = episode + offset
+        var tiers: [[File]] = [[], [], [], []]
         for f in vids {
             let parts = f.path.split(separator: "/").map(String.init)
             let info = ReleaseName.parse(parts.last ?? f.path)
             guard let n = info.episode else { continue }
             let folderSeason = parts.dropLast().reversed().lazy.compactMap(folderSeasonNumber).first
             let fileSeason = info.season ?? folderSeason
+            let ownPart = offset > 0 && f.path.range(of: SourceMatcher.partMarker, options: .regularExpression) != nil
             if let fs = fileSeason {
-                if fs == season, n == episode || n == absolute { exact.append(f) }
+                guard fs == season else { continue }
+                if n == inSeason || n == absolute || (offset == 0 && n == episode) { tiers[0].append(f) }
+                else if ownPart, n == episode { tiers[2].append(f) }
             } else if n == absolute {
-                exact.append(f)
-            } else if n == episode {
-                loose.append(f)
+                tiers[0].append(f)
+            } else if offset > 0, n == inSeason {
+                tiers[1].append(f)
+            } else if n == episode, offset == 0 || ownPart {
+                tiers[3].append(f)
             }
         }
-        if let f = (exact.isEmpty ? loose : exact).max(by: { $0.length < $1.length }) { return f.index }
+        if let f = tiers.first(where: { !$0.isEmpty })?.max(by: { $0.length < $1.length }) { return f.index }
 
         // A pack of one season whose files are only numbered by order.
         if let count = seasonEpisodes, vids.count == count, episode >= 1, episode <= count { return vids[episode - 1].index }

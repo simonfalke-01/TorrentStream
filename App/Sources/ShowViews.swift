@@ -794,8 +794,14 @@ struct VersionsView: View {
                     .buttonStyle(.bordered)
             }
         case .loaded(let list) where list.isEmpty:
-            ContentUnavailableView("No Versions Available", systemImage: "film.stack",
-                                   description: Text("No one is sharing this episode right now."))
+            ContentUnavailableView {
+                Label("No Versions Available", systemImage: "film.stack")
+            } description: {
+                Text("No one is sharing this episode right now.")
+            } actions: {
+                Button("Search Again") { Task { await load(refresh: true) } }
+                    .buttonStyle(.bordered)
+            }
         case .loaded(let list):
             let rest = list.dropFirst()
             let singles = rest.filter { !$0.isBatch }

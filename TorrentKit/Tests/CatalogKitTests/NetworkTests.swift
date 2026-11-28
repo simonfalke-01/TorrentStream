@@ -156,6 +156,15 @@ final class NetworkTests: XCTestCase {
         XCTAssertEqual(ShowCatalog.merged(main: main, adult: adult, query: " overflow").map(\.id), [113417, 2, 1, 3])
         XCTAssertEqual(ShowCatalog.merged(main: main, adult: [], query: "garterbelt").map(\.id), [1, 2, 3])
     }
+
+    /// Another name alone doesn't put an obscure show above the one titled after the query.
+    func testSearchRanksTitlesAboveOtherNames() {
+        let main = [Show(id: 41370, title: "Demon Slayer: Kimetsu no Yaiba", romaji: "Kimetsu no Yaiba", english: "Demon Slayer: Kimetsu no Yaiba"),
+                    Show(id: 11785, title: "Onigiri", romaji: "Onigiri", synonyms: ["Demon Cutter", "Demon Slayer"])]
+        XCTAssertEqual(ShowCatalog.merged(main: main, adult: [], query: "Demon Slayer").map(\.id), [41370, 11785])
+        XCTAssertEqual(ShowCatalog.merged(main: main.reversed(), adult: [], query: "Demon Slayer").map(\.id), [41370, 11785])
+        XCTAssertEqual(ShowCatalog.merged(main: main.reversed(), adult: [], query: "kimetsu no yaiba").map(\.id), [41370, 11785])
+    }
 }
 
 private final class Counter: @unchecked Sendable {

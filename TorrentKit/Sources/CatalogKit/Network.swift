@@ -74,7 +74,8 @@ public final class AniListBudget: @unchecked Sendable {
             updatedAt = now
         }
         if http.statusCode == 429 {
-            let wait = http.value(forHTTPHeaderField: "Retry-After").flatMap { Double($0) } ?? 30
+            let asked = http.value(forHTTPHeaderField: "Retry-After").flatMap { Double($0) } ?? 30
+            let wait = asked.isFinite ? asked : 30
             blockedUntil = now.addingTimeInterval(min(max(wait, 1), 90))
             remaining = 0
             updatedAt = now

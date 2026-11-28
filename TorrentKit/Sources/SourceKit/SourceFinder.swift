@@ -209,9 +209,12 @@ public final class SourceFinder: @unchecked Sendable {
         if SourceMatcher.isSideEntry(season) {
             return sideQueries(details: details, season: season, names: [season.media.romaji ?? season.media.title])
         }
-        let token = episodeToken(season: season, episode: episode)
+        let token = episodeToken(details: details, season: season, episode: episode)
         var texts = ["\(seasonName) \(token)"]
         if season.number > 1, baseName != seasonName { texts.append("\(baseName) \(token)") }
+        // Releases often drop a long subtitle ("Kaguya-sama wa Kokurasetai S3 - 05"), and Nyaa wants every word.
+        let core = searchWords(ShowNames.core(ShowNames.seasonless(season.media.romaji ?? season.media.title)))
+        if !core.isEmpty { texts.append("\(core) \(token)") }
         // Whole-season packs rarely carry an episode number.
         texts.append(seasonName)
         return unique(texts).map { NyaaQuery(text: $0, category: category) }
@@ -249,14 +252,17 @@ public final class SourceFinder: @unchecked Sendable {
         if SourceMatcher.isSideEntry(season) {
             return words.prefix(2).map { NyaaQuery(text: "\(searchWords(ShowNames.withoutSideMarker($0))) \(specialWords)", category: category) }
         }
-        let token = episodeToken(season: season, episode: episode)
+        let token = episodeToken(details: details, season: season, episode: episode)
         return words.prefix(2).map { NyaaQuery(text: "\($0) \(token)", category: category) }
     }
 
-    static func episodeToken(season: ShowSeason, episode: ShowEpisode) -> String {
-        let n = pad(episode.number)
-        if season.number > 1, episode.absolute != episode.number { return "(\(n)|\(pad(episode.absolute)))" }
-        return n
+    /// The episode's number, and the others releases may give it: counted on through its season ("S02E14" for the
+    /// first of "Season 2 Part 2") and from the start of the show.
+    static func episodeToken(details: ShowDetails, season: ShowSeason, episode: ShowEpisode) -> String {
+        var numbers = [episode.number]
+        let inSeason = episode.number + SourceMatcher.numbering(details, season).offset
+        for n in [inSeason, episode.absolute] where season.number > 1 && !numbers.contains(n) { numbers.append(n) }
+        return numbers.count == 1 ? pad(episode.number) : "(\(numbers.map(pad).joined(separator: "|")))"
     }
 
     static func pad(_ n: Int) -> String { n < 10 ? "0\(n)" : "\(n)" }
@@ -378,16 +384,16 @@ public enum SourceMatcher {
     }
 
     /// Words that mark a release as something other than the main series.
-    private static let sideStory = #"(?i)\b(ova|oad|ona|movie|film|gekijouban|special|specials|recap|picture drama|chibi|mini|prologue)\b"#
+    private static let sideStory = #"(?i)\b(ova|oad|ona|movie|film|gekijouban|special|specials|recap|compilation|soushuuhen|digest|picture drama|chibi|mini|prologue)\b"#
     private static let notVideo = #"(?i)\b(ncop|nced|ost|soundtrack|fonts?|scans?|artbook|manga|light novel|raw)\b|\.(zip|rar|7z|cbz|pdf|epub)$"#
 
     public static func match(_ name: String, details: ShowDetails, season: ShowSeason, episode: ShowEpisode) -> Match? {
         guard name.range(of: notVideo, options: .regularExpression) == nil else { return nil }
         let r = ReleaseName.parse(name)
         let titles = [r.title] + r.altTitles
-        guard !r.title.isEmpty else { return nil }
+        guard !r.title.isEmpty, !namesOtherSeries(r, details: details, episode: episode) else { return nil }
         if isSideEntry(season) && !details.show.isMovie {
-            return matchSide(r, titles: titles, details: details, season: season, episode: episode)
+            return matchSide(r, titles: titles, details: details, season: season, episode: episode, single: isSingleFile(name))
         }
 
         // Which entry of the show the name looks like, and how closely.
@@ -404,6 +410,14 @@ public enum SourceMatcher {
             }
         }
         guard best.sim >= 0.5 else { return nil }
+        // A bare series name says nothing of a later season: "Kaguya-sama wa Kokurasetai - 05" is the first season's,
+        // though the third season's "Kaguya-sama wa Kokurasetai: Ultra Romantic" is closer word for word.
+        if r.season == nil, best.season > 1, best.sim < 1, let first = details.seasons.first(where: { $0.number == 1 }) {
+            let starts = titles.map { ReleaseName.normalize($0) + " " }
+            if first.media.names.contains(where: { n in starts.contains { ReleaseName.normalize(n).hasPrefix($0) } }) {
+                best.season = 1
+            }
+        }
 
         let isMovie = details.show.isMovie || season.media.isMovie
         let allowsSide = isMovie || ["OVA", "SPECIAL", "ONA"].contains(season.media.format ?? "")
@@ -421,15 +435,46 @@ public enum SourceMatcher {
         }
 
         let wanted = season.number
-        let isBatch = r.isBatch || r.lastEpisode != nil || r.episode == nil
+        // Releases number by their own seasons, which can join several AniList entries ("Re:Zero S02E14" is the
+        // first episode of "Season 2 Part 2"), so a season a release names is compared with that.
+        let num = numbering(details, season)
+        let named = best.season == wanted
+        let inSeason = episode.number + num.offset
+        func fits(_ n: Int) -> Bool {
+            n == inSeason || n == episode.absolute || (n == episode.number && (num.offset == 0 || named))
+        }
+        func covers(_ range: ClosedRange<Int>) -> Bool {
+            range.contains(inSeason) || range.contains(episode.absolute) || ((num.offset == 0 || named) && range.contains(episode.number))
+        }
+        // A title naming this entry and no season counts the entry's own episodes ("Kimetsu no Yaiba - Yuukaku-hen - 09"
+        // is the arc's ninth, though releases counting the season on call its second "S02E09"), unless it runs past them.
+        let own = max(season.media.episodes ?? 0, season.episodes.count)
+        func fitsOwn(_ n: Int) -> Bool {
+            n == episode.number || n == episode.absolute || (n == inSeason && n > own)
+        }
+        func coversOwn(_ range: ClosedRange<Int>) -> Bool {
+            range.upperBound <= own ? range.contains(episode.number) : covers(range)
+        }
+        let single = isSingleFile(name)
+        let isBatch = r.isBatch || r.lastEpisode != nil || (r.episode == nil && !single)
+        if !isBatch && r.episode == nil {
+            // One video with no number ("Jujutsu Kaisen - Kaigyoku Gyokusetsu.mkv", a recap film): only a season of one.
+            guard season.episodes.count == 1, episode.number == 1, r.season.map({ $0 == num.season }) ?? named,
+                  best.sim >= 0.8 else { return nil }
+            return Match(release: r, isBatch: false)
+        }
         if !isBatch, let n = r.episode {
-            let fits = n == episode.number || n == episode.absolute
             if let x = r.season {
-                return x == wanted && fits ? Match(release: r, isBatch: false) : nil
+                return x == num.season && fits(n) ? Match(release: r, isBatch: false) : nil
             }
-            if best.season == wanted { return fits ? Match(release: r, isBatch: false) : nil }
+            if named { return fitsOwn(n) ? Match(release: r, isBatch: false) : nil }
             // Counted from the first episode of the show.
             if best.season == 1, episode.absolute != episode.number, n == episode.absolute {
+                return Match(release: r, isBatch: false)
+            }
+            // Named after an earlier part of the same season and counted on from it.
+            if num.offset > 0, n == inSeason, let b = details.seasons.first(where: { $0.number == best.season }),
+               numbering(details, b).season == num.season {
                 return Match(release: r, isBatch: false)
             }
             return nil
@@ -438,17 +483,59 @@ public enum SourceMatcher {
         if let a = r.episode, let b = r.lastEpisode {
             let range = min(a, b)...max(a, b)
             if let x = r.season {
-                return x == wanted && (range.contains(episode.number) || range.contains(episode.absolute))
-                    ? Match(release: r, isBatch: true) : nil
+                return x == num.season && covers(range) ? Match(release: r, isBatch: true) : nil
             }
-            if best.season == wanted, range.contains(episode.number) || range.contains(episode.absolute) {
-                return Match(release: r, isBatch: true)
-            }
+            if named, coversOwn(range) { return Match(release: r, isBatch: true) }
             if best.season == 1, range.contains(episode.absolute) { return Match(release: r, isBatch: true) }
             return nil
         }
-        if let x = r.season { return x == wanted ? Match(release: r, isBatch: true) : nil }
-        return best.season == wanted && best.sim >= 0.8 ? Match(release: r, isBatch: true) : nil
+        if let x = r.season { return x == num.season ? Match(release: r, isBatch: true) : nil }
+        return named && best.sim >= 0.8 ? Match(release: r, isBatch: true) : nil
+    }
+
+    /// How releases number a season of a show.
+    public struct Numbering: Hashable, Sendable {
+        /// The season releases call it.
+        public var season: Int
+        /// Episodes of that season in the show's entries before this one.
+        public var offset: Int
+    }
+
+    static let partMarker = #"(?i)\b(part|cour)\s*([2-9]|ii|iii|iv)\b|\b(2nd|second|3rd|third)\s+(part|cour)\b"#
+
+    /// AniList files a season's later cours as entries of their own ("Re:Zero Season 2 Part 2", "Mushoku Tensei
+    /// Cour 2"); releases count them in the season they continue ("Re Zero S02E14") and number the seasons after
+    /// accordingly ("Re:Zero Season 3" is S03 though it's the show's fourth entry). An entry is the season its name
+    /// says, else the one before it continued when it's a later part, else the next.
+    public static func numbering(_ details: ShowDetails, _ season: ShowSeason) -> Numbering {
+        let plain = Numbering(season: season.number, offset: 0)
+        guard !isSideEntry(season), !season.media.isMovie else { return plain }
+        var prev: Numbering?
+        var prevCount = 0
+        for s in details.seasons.sorted(by: { $0.number < $1.number }) where !isSideEntry(s) && !s.media.isMovie {
+            let n: Numbering
+            if let p = prev {
+                // "Cour 2" isn't the second season; "Season 2 Part 2" is. A number below the season before is
+                // something else ("Haikyuu!! To the Top 2" is the fourth season's second part).
+                let stated = s.media.names.lazy.compactMap {
+                    ShowNames.seasonNumber($0.replacingOccurrences(of: partMarker, with: "", options: .regularExpression))
+                }.first.flatMap { $0 >= p.season ? $0 : nil }
+                let part = s.media.names.contains { $0.range(of: partMarker, options: .regularExpression) != nil }
+                if stated == p.season || (stated == nil && part) {
+                    n = Numbering(season: p.season, offset: p.offset + prevCount)
+                } else if let stated {
+                    n = Numbering(season: stated, offset: 0)
+                } else {
+                    n = Numbering(season: p.season + 1, offset: 0)
+                }
+            } else {
+                n = Numbering(season: 1, offset: 0)
+            }
+            if s.number == season.number { return n }
+            prev = n
+            prevCount = s.media.episodes ?? s.episodes.count
+        }
+        return plain
     }
 
     /// An OVA or special: AniList files it as an entry of its own, while releases mostly go by the series' name and
@@ -459,7 +546,7 @@ public enum SourceMatcher {
     }
 
     static func matchSide(_ r: ReleaseInfo, titles: [String], details: ShowDetails, season: ShowSeason,
-                          episode: ShowEpisode) -> Match? {
+                          episode: ShowEpisode, single: Bool) -> Match? {
         let own = season.media.names
         // The names it shares with its series: its own without "OVA", where that differs, and the series'.
         let ownKeys = Set(own.map(ReleaseName.normalize))
@@ -487,8 +574,28 @@ public enum SourceMatcher {
             return (min(a, b)...max(a, b)).contains(n) ? Match(release: r, isBatch: true) : nil
         }
         if let a = r.episode, !r.isBatch { return a == n ? Match(release: r, isBatch: false) : nil }
-        // No number: the entry's one episode, or all of them.
+        // No number: the entry's one episode, or all of them. One video is only ever the first.
+        if single { return n == 1 ? Match(release: r, isBatch: false) : nil }
         return Match(release: r, isBatch: season.episodes.count > 1)
+    }
+
+    /// A torrent named after the one video it holds.
+    static func isSingleFile(_ name: String) -> Bool {
+        name.range(of: #"(?i)\.(mkv|mp4|m4v|avi|webm|ts|wmv)$"#, options: .regularExpression) != nil
+    }
+
+    /// A number in the name that none of the show's names has names another series: "Steins;Gate 0" isn't
+    /// "Steins;Gate", "Jujutsu Kaisen 0" isn't the series. Numbers up to 9 may be seasons and years are dates, so
+    /// only those beyond, and 0, count.
+    static func namesOtherSeries(_ r: ReleaseInfo, details: ShowDetails, episode: ShowEpisode) -> Bool {
+        let numbers = ReleaseName.normalize(r.title).split(separator: " ").filter { w in
+            guard let n = Int(w) else { return false }
+            return (n == 0 || n >= 10) && !(1920...2099).contains(n)
+                && ![r.episode, r.lastEpisode, episode.number, episode.absolute].contains(n)
+        }
+        guard !numbers.isEmpty else { return false }
+        let known = Set((details.allNames + (details.parent?.names ?? [])).flatMap { ReleaseName.normalize($0).split(separator: " ") })
+        return numbers.contains { !known.contains($0) }
     }
 
     static func similarity(_ titles: [String], _ names: [String]) -> Double {

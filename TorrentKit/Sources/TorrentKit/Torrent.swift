@@ -1054,9 +1054,9 @@ public final class Torrent {
     }
 
     func metadataPieceReplyLocked(_ piece: Int) -> Data? {
-        guard let raw = info?.rawInfo else { return nil }
+        guard let raw = info?.rawInfo, piece >= 0, piece <= raw.count / 16384 else { return nil }
         let start = piece * 16384
-        guard start >= 0 && start < raw.count else { return nil }
+        guard start < raw.count else { return nil }
         var reply = BValue.dict(["msg_type": .int(1), "piece": .int(Int64(piece)), "total_size": .int(Int64(raw.count))]).encoded()
         reply.append(raw.subdata(in: raw.startIndex + start ..< raw.startIndex + min(raw.count, start + 16384)))
         return reply
@@ -1070,6 +1070,12 @@ public final class Torrent {
     func metadataPieceReceivedLocked(_ peer: PeerConnection, piece: Int, data: Data) {
         peer.metadataRequestedAt[piece] = nil
         guard info == nil, piece >= 0, piece < metadataPieces.count, metadataPieces[piece] == nil else { return }
+        // BEP 9: every piece is 16 KiB but the last. A piece of another size can't be part of the metadata; it is
+        // asked of others instead of spoiling the whole assembly.
+        if let size = metadataSize, data.count != min(16384, size - piece * 16384) {
+            metadataRequestedAt[piece] = nil
+            return
+        }
         metadataPieces[piece] = data
         guard metadataPieces.allSatisfy({ $0 != nil }) else { return }
         var raw = Data()
@@ -1251,7 +1257,8 @@ public final class Torrent {
                 }
             } else {
                 log("piece \(piece) failed hash check (sources \(pp.sources.count))")
-                if pp.sources.count == 1 {
+                // A piece that couldn't be read back says nothing of who sent it.
+                if pp.sources.count == 1, data != nil {
                     culprits = pp.sources
                 } else if let d = data {
                     // Several peers sent blocks: find the bad one once the piece passes.
@@ -1510,7 +1517,7 @@ public final class Torrent {
     public func waitForData(fileIndex: Int, offset: Int64, length: Int, readerID: UUID, timeout: TimeInterval) throws -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
         lock.lock(); defer { lock.unlock() }
-        guard let info = info, fileIndex >= 0, fileIndex < info.files.count else { throw TorrentError.io("no such file") }
+        guard let info = info, fileIndex >= 0, fileIndex < info.files.count, offset >= 0 else { throw TorrentError.io("no such file") }
         let file = info.files[fileIndex]
         let start = file.offset + offset
         let end = min(file.offset + file.length, start + Int64(max(length, 1)))
@@ -1528,7 +1535,7 @@ public final class Torrent {
     func waitForAvailable(fileIndex: Int, offset: Int64, maxLength: Int64, readerID: UUID, timeout: TimeInterval) throws -> Int64 {
         let deadline = Date().addingTimeInterval(timeout)
         lock.lock(); defer { lock.unlock() }
-        guard let info = info, fileIndex >= 0, fileIndex < info.files.count else { throw TorrentError.io("no such file") }
+        guard let info = info, fileIndex >= 0, fileIndex < info.files.count, offset >= 0 else { throw TorrentError.io("no such file") }
         let file = info.files[fileIndex]
         let start = file.offset + offset
         let limit = min(maxLength, file.length - offset)
@@ -1555,7 +1562,7 @@ public final class Torrent {
     public func readData(fileIndex: Int, offset: Int64, length: Int) throws -> Data {
         lock.lock()
         let storage = self.storage
-        let file = info?.files[fileIndex]
+        let file = info.flatMap { fileIndex >= 0 && fileIndex < $0.files.count ? $0.files[fileIndex] : nil }
         lock.unlock()
         guard let s = storage, let f = file else { throw TorrentError.io("no metadata") }
         return try s.read(offset: f.offset + offset, length: length)

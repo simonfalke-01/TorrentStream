@@ -697,7 +697,8 @@ final class ShowsModel: ObservableObject {
     /// downloading as soon as the first search answers, so opening one doesn't wait for a download.
     func sources(_ d: ShowDetails, _ s: ShowSeason, _ e: ShowEpisode, refresh: Bool = false) async throws -> [EpisodeSource] {
         let key = Self.key(d.show.id, s.id, e.number)
-        if !refresh, let c = sourceCache[key], Date().timeIntervalSince(c.at) < 600 { return c.list }
+        // An empty list isn't kept: Try Again and the versions sheet search again rather than repeat "nothing found".
+        if !refresh, let c = sourceCache[key], !c.list.isEmpty, Date().timeIntervalSince(c.at) < 600 { return c.list }
         var prefs = preferences
         prefs.group = groups[String(d.show.id)]
         let store = app.torrentFiles
@@ -705,7 +706,7 @@ final class ShowsModel: ObservableObject {
             store.prefetch(partial.prefix(2).compactMap(\.result.torrentURL))
         }
         store.prefetch(list.prefix(2).compactMap(\.result.torrentURL))
-        sourceCache[key] = (Date(), list)
+        if !list.isEmpty { sourceCache[key] = (Date(), list) }
         return list
     }
 
@@ -713,7 +714,7 @@ final class ShowsModel: ObservableObject {
     /// waiting for the slower searches; the full list is kept for the versions sheet when they finish.
     private func quickSources(_ d: ShowDetails, _ s: ShowSeason, _ e: ShowEpisode) async throws -> [EpisodeSource] {
         let key = Self.key(d.show.id, s.id, e.number)
-        if let c = sourceCache[key], Date().timeIntervalSince(c.at) < 600 { return c.list }
+        if let c = sourceCache[key], !c.list.isEmpty, Date().timeIntervalSince(c.at) < 600 { return c.list }
         var prefs = preferences
         prefs.group = groups[String(d.show.id)]
         let store = app.torrentFiles
@@ -721,6 +722,7 @@ final class ShowsModel: ObservableObject {
         let list = try await SourceFinder(nyaa: app.nyaa).quickSources(for: d, season: s, episode: e, prefs: prefs, provisional: { partial in
             store.prefetch(partial.prefix(2).compactMap(\.result.torrentURL))
         }, completed: { [weak self] full in
+            guard !full.isEmpty else { return }
             Task { @MainActor in self?.sourceCache[key] = (Date(), full) }
         })
         PlaybackTrace.shared.timing("search settled on \(list.first?.result.title ?? "nothing")", since: started)
@@ -827,9 +829,9 @@ final class ShowsModel: ObservableObject {
                 continue
             }
             guard let info = await Self.info(t, timeout: 25),
-                  let f = Self.pickFile(info, s, e, isMovie: isMovie) else {
+                  let f = Self.pickFile(info, d, s, e, isMovie: isMovie) else {
                 PlaybackTrace.shared.mark("resolve: no metadata or no matching file in \(c.result.title)")
-                app.discardSource(t)
+                discardUnlessUsed(t)
                 continue
             }
             PlaybackTrace.shared.mark("resolve: playing \(f.displayPath) (\(f.length / 1_000_000) MB, pieces \(info.pieceLength / 1024) KB)")
@@ -847,6 +849,14 @@ final class ShowsModel: ObservableObject {
         throw ShowError.unplayable
     }
 
+    /// Drops a release that didn't play this episode, unless another episode plays from it (a season pack).
+    private func discardUnlessUsed(_ t: Torrent) {
+        let hash = t.infoHashHex
+        guard !savedSources.values.contains(where: { $0.infoHash == hash }),
+              !planned.values.contains(where: { $0.source.infoHash == hash }) else { return }
+        app.discardSource(t)
+    }
+
     /// The episode's file in a release the viewer picked to download.
     func resolve(_ d: ShowDetails, _ s: ShowSeason, _ e: ShowEpisode, choice: DownloadChoice) async throws -> ResolvedEpisode {
         guard e.isAired else { throw ShowError.notAired }
@@ -855,10 +865,10 @@ final class ShowsModel: ObservableObject {
             throw ShowError.unplayable
         }
         guard let info = await Self.info(t, timeout: 30) else {
-            app.discardSource(t)
+            discardUnlessUsed(t)
             throw ShowError.unplayable
         }
-        guard let f = Self.pickFile(info, s, e, isMovie: isMovie) else { throw ShowError.notInRelease }
+        guard let f = Self.pickFile(info, d, s, e, isMovie: isMovie) else { throw ShowError.notInRelease }
         return ResolvedEpisode(torrent: t, file: f, source: SavedSource(infoHash: t.infoHashHex, fileIndex: f.index,
                                                                       magnet: choice.magnet ?? t.magnetLink,
                                                                       torrentURL: choice.torrentURL, group: choice.group,
@@ -892,7 +902,7 @@ final class ShowsModel: ObservableObject {
         for other in savedSources.filter({ $0.key.hasPrefix("\(d.show.id).") && $0.value.isBatch }).map(\.value)
         where tried.insert(other.infoHash).inserted {
             // Read the file list without starting a source that doesn't hold the episode.
-            guard let info = app.sourceInfo(other.infoHash), let f = Self.pickFile(info, s, e, isMovie: isMovie),
+            guard let info = app.sourceInfo(other.infoHash), let f = Self.pickFile(info, d, s, e, isMovie: isMovie),
                   let t = app.sourceTorrent(other.infoHash) else { continue }
             return ResolvedEpisode(torrent: t, file: f, source: SavedSource(infoHash: other.infoHash, fileIndex: f.index,
                                                                               magnet: other.magnet, torrentURL: other.torrentURL,
@@ -933,7 +943,7 @@ final class ShowsModel: ObservableObject {
         for c in list.prefix(2) {
             guard let url = c.result.torrentURL, let data = try? await app.torrentFiles.data(for: url),
                   let descriptor = try? TorrentDescriptor.parse(torrentData: data), let info = descriptor.info,
-                  let f = Self.pickFile(info, s, e, isMovie: isMovie) else { continue }
+                  let f = Self.pickFile(info, d, s, e, isMovie: isMovie) else { continue }
             planned[key] = PlannedSource(source: SavedSource(infoHash: descriptor.infoHashHex, fileIndex: f.index,
                                                              magnet: c.result.magnet ?? descriptor.magnetURI, torrentURL: url,
                                                              group: c.group, isBatch: c.isBatch), at: Date())
@@ -956,10 +966,11 @@ final class ShowsModel: ObservableObject {
         return await Task.detached { t.waitForInfo(timeout: timeout) }.value
     }
 
-    static func pickFile(_ info: TorrentInfo, _ s: ShowSeason, _ e: ShowEpisode, isMovie: Bool) -> TorrentFile? {
+    static func pickFile(_ info: TorrentInfo, _ d: ShowDetails, _ s: ShowSeason, _ e: ShowEpisode, isMovie: Bool) -> TorrentFile? {
         let files = info.files.filter { !$0.isPadding }
         let list = files.map { EpisodeFilePicker.File(index: $0.index, path: $0.displayPath, length: $0.length) }
-        guard let index = EpisodeFilePicker.pick(list, season: s.number, episode: e.number, absolute: e.absolute,
+        let num = SourceMatcher.numbering(d, s)
+        guard let index = EpisodeFilePicker.pick(list, season: num.season, episode: e.number, offset: num.offset, absolute: e.absolute,
                                                  seasonEpisodes: s.media.episodes ?? s.episodes.count, isMovie: isMovie,
                                                  special: SourceMatcher.isSideEntry(s))
         else { return nil }
@@ -1010,7 +1021,7 @@ final class ShowsModel: ObservableObject {
             for s in d.seasons {
                 let isMovie = d.show.isMovie || s.media.isMovie
                 for e in s.episodes where SourceMatcher.match(name, details: d, season: s, episode: e) != nil {
-                    if let f = Self.pickFile(info, s, e, isMovie: isMovie),
+                    if let f = Self.pickFile(info, d, s, e, isMovie: isMovie),
                        !matches.contains(where: { $0.file.index == f.index }) {
                         matches.append((s, e, f))
                     }
