@@ -1,4 +1,4 @@
-name: Build iOS app
+name: Build apps
 
 on:
   push:
@@ -64,6 +64,70 @@ jobs:
         with:
           name: TorrentStream-unsigned-ipa
           path: TorrentStream-unsigned.ipa
+
+  mac-app:
+    name: Build TorrentStream for Mac
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - name: Generate Xcode project
+        run: xcodegen generate
+      - name: Cache CocoaPods downloads
+        uses: actions/cache@v4
+        with:
+          path: ~/Library/Caches/CocoaPods
+          key: pods-${{ hashFiles('Podfile') }}
+      - name: Install VLCKit (CocoaPods)
+        run: pod install --repo-update
+      - name: Build (universal, unsigned)
+        run: |
+          xcodebuild -workspace TorrentStream.xcworkspace -scheme TorrentStreamMac -configuration Release \
+            -destination 'generic/platform=macOS' -derivedDataPath build-mac ONLY_ACTIVE_ARCH=NO \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build > xcodebuild-mac.log 2>&1 \
+            || { grep -E "error:|warning: .*unavailable" xcodebuild-mac.log | sort -u | head -80; tail -30 xcodebuild-mac.log; exit 1; }
+          tail -3 xcodebuild-mac.log
+      - name: Sign (ad hoc) and package
+        run: |
+          set -e
+          APP=build-mac/Build/Products/Release/TorrentStream.app
+          for f in "$APP"/Contents/Frameworks/*.framework; do codesign --force -s - "$f"; done
+          codesign --force -s - "$APP"
+          codesign --verify --deep --strict "$APP"
+          plutil -lint "$APP/Contents/Info.plist"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' -c 'Print :CFBundleIdentifier' -c 'Print :CFBundleShortVersionString' -c 'Print :CFBundleVersion' "$APP/Contents/Info.plist"
+          lipo -info "$APP/Contents/MacOS/TorrentStream" "$APP/Contents/Frameworks/VLCKit.framework/VLCKit"
+          otool -L "$APP/Contents/MacOS/TorrentStream" | grep '@rpath' | while read -r lib _; do
+            test -e "$APP/Contents/Frameworks/${lib#@rpath/}" || { echo "missing embedded $lib"; exit 1; }
+          done
+          ditto -c -k --keepParent "$APP" TorrentStream-mac.zip
+          ls -lh TorrentStream-mac.zip
+          shasum -a 256 TorrentStream-mac.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TorrentStream-mac
+          path: TorrentStream-mac.zip
+      - name: Launch smoke test
+        run: |
+          APP=build-mac/Build/Products/Release/TorrentStream.app
+          open "$APP"
+          sleep 20
+          screencapture -x mac-launch.png || true
+          if pgrep -x TorrentStream > /dev/null; then
+            echo "still running after 20 s"
+          else
+            echo "APP IS NOT RUNNING"
+            log show --last 2m --style compact --predicate 'process == "TorrentStream"' 2>/dev/null | tail -60
+            ls ~/Library/Logs/DiagnosticReports/ 2>/dev/null | grep -i torrent && head -80 ~/Library/Logs/DiagnosticReports/TorrentStream* || true
+            exit 1
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: TorrentStream-mac-screenshot
+          path: mac-launch.png
+          if-no-files-found: ignore
 
   # Separate from the IPA job so the IPA is ready in a couple of minutes; this one boots several simulators.
   simulator:

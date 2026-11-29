@@ -66,19 +66,24 @@ struct HomeView: View {
             .navigationTitle("Home")
             .routeDestinations()
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItem(placement: .trailingBar) {
                     Button { showAdd = true } label: { Label("Add by Link", systemImage: "plus") }
                 }
-                ToolbarItem(placement: .topBarTrailing) {
+                // The Mac's Settings are in the app menu (⌘,).
+                #if os(iOS)
+                ToolbarItem(placement: .trailingBar) {
                     Button { showSettings = true } label: { Label("Settings", systemImage: "gearshape") }
                 }
+                #endif
             }
             .task { await load() }
             .onDisappear { shows.stopWarmingHome() }
             .sheet(isPresented: $showAdd) { AddLinkView() }
+            #if os(iOS)
             .sheet(isPresented: $showSettings) { SettingsView() }
-            .fullScreenCover(item: $playing, onDismiss: { shows.warmHome() }) { req in PlayerScreen(request: req) }
-            .fullScreenCover(item: $launch, onDismiss: { shows.warmHome() }) { PlaybackLauncher(launch: $0) }
+            #endif
+            .playerCover(item: $playing, onDismiss: { shows.warmHome() }) { req in PlayerScreen(request: req) }
+            .playerCover(item: $launch, onDismiss: { shows.warmHome() }) { PlaybackLauncher(launch: $0) }
             .exportSheet($export)
             .removeTitleDialog(item: $pendingRemoval, export: $export)
         }
@@ -520,9 +525,8 @@ struct AddLinkView: View {
                 Section {
                     TextField("magnet:?xt=urn:btih:…", text: $magnet, axis: .vertical)
                         .lineLimit(2...5)
-                        .textInputAutocapitalization(.never)
+                        .urlEntry()
                         .autocorrectionDisabled()
-                        .keyboardType(.URL)
                         .focused($focused)
                         .submitLabel(.done)
                         .onSubmit { focused = false }
@@ -544,11 +548,16 @@ struct AddLinkView: View {
                         Label("Choose Torrent File…", systemImage: "doc")
                     }
                 } footer: {
+                    #if os(iOS)
                     Text("Magnet links in Safari and .torrent files in Files open here too.")
+                    #else
+                    Text("Magnet links in your browser and .torrent files in Finder open here too, or drop them on the window.")
+                    #endif
                 }
             }
+            .formStyle(.grouped)
             .navigationTitle("Add by Link")
-            .navigationBarTitleDisplayMode(.inline)
+            .inlineNavigationTitle()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(role: .close) { dismiss() }
@@ -567,6 +576,7 @@ struct AddLinkView: View {
                 }
             }
         }
+        .sheetSize(width: 480, height: 400)
         .presentationDetents([.medium, .large])
     }
 

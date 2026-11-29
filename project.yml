@@ -3,6 +3,7 @@ options:
   bundleIdPrefix: com.simonfalke
   deploymentTarget:
     iOS: "26.0"
+    macOS: "26.0"
   createIntermediateGroups: true
 
 packages:
@@ -34,8 +35,8 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.simonfalke.TorrentStream
         PRODUCT_NAME: TorrentStream
-        MARKETING_VERSION: "5.15"
-        CURRENT_PROJECT_VERSION: "26"
+        MARKETING_VERSION: "5.16"
+        CURRENT_PROJECT_VERSION: "27"
         TARGETED_DEVICE_FAMILY: "1,2"
         SWIFT_VERSION: "5.0"
         CODE_SIGN_STYLE: Automatic
@@ -92,11 +93,92 @@ targets:
                 - application/x-bittorrent
         LSSupportsOpeningDocumentsInPlace: false
 
+
+  # The Mac app: the same screens and engine, with its own app shell (App/Sources/Mac) and video view.
+  TorrentStreamMac:
+    type: application
+    platform: macOS
+    sources:
+      - path: App/Sources
+    dependencies:
+      - package: TorrentKit
+        product: TorrentKit
+      - package: TorrentKit
+        product: NyaaKit
+      - package: TorrentKit
+        product: CatalogKit
+      - package: TorrentKit
+        product: SourceKit
+      - package: TorrentKit
+        product: SubtitleKit
+      - package: TorrentKit
+        product: MediaKit
+      - package: TorrentKit
+        product: SkipKit
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.simonfalke.TorrentStream
+        PRODUCT_NAME: TorrentStream
+        MARKETING_VERSION: "5.16"
+        CURRENT_PROJECT_VERSION: "27"
+        SWIFT_VERSION: "5.0"
+        CODE_SIGN_STYLE: Automatic
+        ENABLE_USER_SCRIPT_SANDBOXING: NO
+        ENABLE_HARDENED_RUNTIME: NO
+        COMBINE_HIDPI_IMAGES: YES
+        INFOPLIST_KEY_CFBundleDisplayName: TorrentStream
+        INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.entertainment
+    info:
+      path: App/Info-Mac.plist
+      properties:
+        CFBundleDisplayName: TorrentStream
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        LSApplicationCategoryType: public.app-category.entertainment
+        LSMinimumSystemVersion: $(MACOSX_DEPLOYMENT_TARGET)
+        NSHighResolutionCapable: true
+        # Downloads go on with every window closed; the app quits only when asked to.
+        NSSupportsAutomaticTermination: false
+        NSSupportsSuddenTermination: false
+        # Plain-HTTP trackers and the 127.0.0.1 stream server.
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: true
+          NSAllowsLocalNetworking: true
+        NSLocalNetworkUsageDescription: TorrentStream asks your router to let peers connect to it, which makes downloads faster, and connects to peers on your network.
+        CFBundleURLTypes:
+          - CFBundleURLName: Magnet link
+            CFBundleURLSchemes:
+              - magnet
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: BitTorrent file
+            CFBundleTypeRole: Viewer
+            LSHandlerRank: Owner
+            LSItemContentTypes:
+              - org.bittorrent.torrent
+        UTImportedTypeDeclarations:
+          - UTTypeIdentifier: org.bittorrent.torrent
+            UTTypeDescription: BitTorrent file
+            UTTypeConformsTo:
+              - public.data
+            UTTypeTagSpecification:
+              public.filename-extension:
+                - torrent
+              public.mime-type:
+                - application/x-bittorrent
+
 schemes:
   TorrentStream:
     build:
       targets:
         TorrentStream: all
+    run:
+      config: Debug
+    archive:
+      config: Release
+  TorrentStreamMac:
+    build:
+      targets:
+        TorrentStreamMac: all
     run:
       config: Debug
     archive:

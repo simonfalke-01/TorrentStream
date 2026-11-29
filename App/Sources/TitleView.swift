@@ -45,8 +45,8 @@ struct TitleView: View {
                 ContentUnavailableView("Removed from My List", systemImage: "rectangle.stack.badge.minus")
             }
         }
-        .navigationBarTitleDisplayMode(.inline)
-        .fullScreenCover(item: $playing) { req in PlayerScreen(request: req) }
+        .inlineNavigationTitle()
+        .playerCover(item: $playing) { req in PlayerScreen(request: req) }
         .exportSheet($export)
         .removeTitleDialog(item: $pendingRemoval, export: $export)
     }

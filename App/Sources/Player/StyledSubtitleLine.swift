@@ -1,5 +1,10 @@
 import SwiftUI
 import CoreText
+#if os(iOS)
+import UIKit
+#else
+import AppKit
+#endif
 import SubtitleKit
 
 /// Fonts attached to the playing file, found by the names ASS styles give them. They're used straight from their
@@ -38,14 +43,19 @@ enum SubtitleFonts {
         if let attached, !attached.isEmpty {
             let best = attached.max { score($0, bold: bold, italic: italic) < score($1, bold: bold, italic: italic) }!
             base = CTFontCreateWithFontDescriptor(best, size, nil)
-        } else if let installed = UIFont(name: name, size: size) {
+        } else if let installed = PlatformFont(name: name, size: size) {
             base = installed as CTFont
         } else {
-            let family = UIFontDescriptor(fontAttributes: [.family: name])
-            let match = UIFont(descriptor: family, size: size)
-            base = match.familyName.caseInsensitiveCompare(name) == .orderedSame
-                ? match as CTFont
-                : CTFontCreateWithName("HelveticaNeue" as CFString, size, nil)
+            #if os(iOS)
+            let match: PlatformFont? = UIFont(descriptor: UIFontDescriptor(fontAttributes: [.family: name]), size: size)
+            #else
+            let match: PlatformFont? = NSFont(descriptor: NSFontDescriptor(fontAttributes: [.family: name]), size: size)
+            #endif
+            if let match, let family = match.familyName as String?, family.caseInsensitiveCompare(name) == .orderedSame {
+                base = match as CTFont
+            } else {
+                base = CTFontCreateWithName("HelveticaNeue" as CFString, size, nil)
+            }
         }
         var wanted: CTFontSymbolicTraits = []
         if bold { wanted.insert(.traitBold) }
@@ -74,27 +84,24 @@ enum SubtitleFonts {
 
 /// One ASS line drawn the way libass draws it with its style: the style's font sized to the picture, its colours,
 /// outline, shadow or box, and its alignment and margins within the picture.
-struct StyledSubtitleLine: UIViewRepresentable {
+struct StyledSubtitleLine {
     let text: String
     let style: ASSStyle
     let playRes: CGSize
     /// The picture's frame in this view's coordinates.
     let picture: CGRect
 
-    func makeUIView(context: Context) -> Canvas {
-        let v = Canvas()
-        v.isOpaque = false
-        v.backgroundColor = .clear
-        v.isUserInteractionEnabled = false
-        v.contentMode = .redraw
-        return v
+    private var content: Canvas.Content {
+        Canvas.Content(text: text, style: style, playRes: playRes, picture: picture)
     }
 
-    func updateUIView(_ v: Canvas, context: Context) {
-        v.content = Canvas.Content(text: text, style: style, playRes: playRes, picture: picture)
-    }
+    #if os(iOS)
+    typealias CanvasBase = UIView
+    #else
+    typealias CanvasBase = NSView
+    #endif
 
-    final class Canvas: UIView {
+    final class Canvas: CanvasBase {
         struct Content: Equatable {
             let text: String
             let style: ASSStyle
@@ -103,11 +110,34 @@ struct StyledSubtitleLine: UIViewRepresentable {
         }
 
         var content: Content? {
-            didSet { if content != oldValue { setNeedsDisplay() } }
+            didSet {
+                guard content != oldValue else { return }
+                #if os(iOS)
+                setNeedsDisplay()
+                #else
+                needsDisplay = true
+                #endif
+            }
         }
 
+        #if os(iOS)
         override func draw(_ rect: CGRect) {
-            guard let c = content, let ctx = UIGraphicsGetCurrentContext(),
+            guard let ctx = UIGraphicsGetCurrentContext() else { return }
+            render(in: ctx)
+        }
+        #else
+        /// Top-left origin, as on iOS, so the same layout draws the same way up.
+        override var isFlipped: Bool { true }
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func draw(_ dirtyRect: NSRect) {
+            guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+            render(in: ctx)
+        }
+        #endif
+
+        private func render(in ctx: CGContext) {
+            guard let c = content,
                   c.playRes.width > 0, c.playRes.height > 0, c.picture.width > 0, c.picture.height > 0 else { return }
             let s = c.style
             let sx = c.picture.width / c.playRes.width
@@ -154,7 +184,7 @@ struct StyledSubtitleLine: UIViewRepresentable {
             let back = Self.color(s.backColour)
             ctx.setLineJoin(.round)
 
-            func draw(_ fill: UIColor, stroke: UIColor?, offset: CGFloat) {
+            func draw(_ fill: PlatformColor, stroke: PlatformColor?, offset: CGFloat) {
                 var a = base
                 a[.foregroundColor] = fill
                 if let stroke, outline > 0 {
@@ -193,9 +223,38 @@ struct StyledSubtitleLine: UIViewRepresentable {
         }
 
         /// ASS colours are 0xAABBGGRR with alpha 0 opaque.
-        static func color(_ v: UInt32) -> UIColor {
-            UIColor(red: CGFloat(v & 0xFF) / 255, green: CGFloat((v >> 8) & 0xFF) / 255,
+        static func color(_ v: UInt32) -> PlatformColor {
+            PlatformColor(red: CGFloat(v & 0xFF) / 255, green: CGFloat((v >> 8) & 0xFF) / 255,
                     blue: CGFloat((v >> 16) & 0xFF) / 255, alpha: 1 - CGFloat((v >> 24) & 0xFF) / 255)
         }
     }
 }
+
+#if os(iOS)
+extension StyledSubtitleLine: UIViewRepresentable {
+    func makeUIView(context: Context) -> Canvas {
+        let v = Canvas()
+        v.isOpaque = false
+        v.backgroundColor = .clear
+        v.isUserInteractionEnabled = false
+        v.contentMode = .redraw
+        return v
+    }
+
+    func updateUIView(_ v: Canvas, context: Context) {
+        v.content = content
+    }
+}
+#else
+extension StyledSubtitleLine: NSViewRepresentable {
+    func makeNSView(context: Context) -> Canvas {
+        let v = Canvas()
+        v.layerContentsRedrawPolicy = .onSetNeedsDisplay
+        return v
+    }
+
+    func updateNSView(_ v: Canvas, context: Context) {
+        v.content = content
+    }
+}
+#endif

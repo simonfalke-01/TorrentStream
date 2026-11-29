@@ -21,8 +21,7 @@ final class ContentSkipsModel: ObservableObject {
     /// can't decode); then the catalog's times are used as they are.
     @Published private(set) var content: ContentSkips? = ContentSkips()
 
-    static let library = SkipLibrary(directory: FileManager.default
-        .urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+    static let library = SkipLibrary(directory: AppDirectory.support
         .appendingPathComponent("SkipPrints", isDirectory: true))
 
     private static let interval: UInt64 = 15_000_000_000

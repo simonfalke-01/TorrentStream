@@ -1,4 +1,7 @@
 import SwiftUI
+#if os(macOS)
+import AppKit
+#endif
 import TorrentKit
 import CatalogKit
 import SourceKit
@@ -18,8 +21,8 @@ struct PlayerScreen: View {
         PlayerContainer(request: current) { next in current = next }
             .id(current.id)
             .preferredColorScheme(.dark)
-            .onAppear { UIApplication.shared.isIdleTimerDisabled = true }
-            .onDisappear { UIApplication.shared.isIdleTimerDisabled = false }
+            .onAppear { IdleSleep.prevent(true) }
+            .onDisappear { IdleSleep.prevent(false) }
     }
 }
 
@@ -130,6 +133,8 @@ private struct PlayerContainer: View {
         .onChange(of: scenePhase) { _, phase in
             backgroundTask?.cancel()
             if phase != .active { saveProgress() }
+            // A Mac window keeps playing when it's behind others or minimised; only iOS suspends the app.
+            #if os(iOS)
             switch phase {
             case .background:
                 // Picture in Picture starts as the app leaves; give it a moment to say so.
@@ -143,6 +148,7 @@ private struct PlayerContainer: View {
             default:
                 break
             }
+            #endif
         }
         .onDisappear {
             backgroundTask?.cancel()
@@ -185,7 +191,15 @@ private struct PlayerChrome: View {
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var shows: ShowsModel
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.closePlayer) private var closePlayer
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    #if os(macOS)
+    @ObservedObject private var presenter = PlayerPresenter.shared
+    @State private var lastClick: Date?
+    @State private var pointerClock = PointerClock()
+    #endif
+    /// The pointer rests on the controls, which keeps them up.
+    @State private var pointerOnControls = false
 
     @State private var showControls = true
     @State private var hideTask: Task<Void, Never>?
@@ -300,6 +314,14 @@ private struct PlayerChrome: View {
             }
             .frame(width: geo.size.width, height: geo.size.height)
         }
+        #if os(macOS)
+        .onContinuousHover { phase in
+            switch phase {
+            case .active: pointerMoved()
+            case .ended: pointerLeft()
+            }
+        }
+        #endif
         .foregroundStyle(.white)
         .animation(Motion.role(Motion.standard, reduce: reduceMotion), value: showControls)
         .animation(Motion.role(Motion.standard, reduce: reduceMotion), value: panel)
@@ -314,8 +336,7 @@ private struct PlayerChrome: View {
             try? await Task.sleep(for: .milliseconds(400))
             if !Task.isCancelled && engine.isBuffering { showsSpinner = true }
         }
-        .statusBarHidden(!controlsVisible)
-        .persistentSystemOverlays(.hidden)
+        .playerSystemOverlays(hidden: !controlsVisible)
         .onAppear {
             if request.resumeAt != nil { flashResumed() }
             upNext = nextItem()
@@ -388,6 +409,26 @@ private struct PlayerChrome: View {
         // PiP shows only the video layer; the second line is drawn into its frames there.
         .onChange(of: secondary.text, initial: true) { _, text in engine.output.setSecondarySubtitle(text) }
         .onChange(of: panel) { _, p in if p == nil { scheduleHide() } else { hideTask?.cancel() } }
+        .onChange(of: controlsVisible) { _, visible in if !visible { pointerOnControls = false } }
+        #if os(macOS)
+        .onChange(of: showControls || panel != nil || engine.errorText != nil, initial: true) { _, shown in
+            presenter.setTitlebarVisible(shown)
+            // The pointer goes with the controls, until it next moves.
+            if !shown, presenter.ownsPointer { NSCursor.setHiddenUntilMouseMoves(true) }
+        }
+        .onChange(of: engine.videoSize, initial: true) { _, size in presenter.fit(to: size) }
+        .background {
+            // Escape closes what's open over the video, else leaves full screen.
+            Button("") {
+                if panel != nil { panel = nil } else { presenter.exitFullScreen() }
+            }
+            .keyboardShortcut(.cancelAction)
+            .opacity(0)
+            .frame(width: 0, height: 0)
+            .accessibilityHidden(true)
+        }
+        .focusedSceneValue(\.playerActions, menuActions)
+        #endif
         .sheet(item: $versions) { target in
             VersionsView(target: target, current: request.torrent.infoHashHex) { source in
                 versions = nil
@@ -547,7 +588,11 @@ private struct PlayerChrome: View {
         Color.clear
             .contentShape(.rect)
             .onTapGesture(coordinateSpace: .local) { location in
+                #if os(macOS)
+                handleClick()
+                #else
                 handleTap(at: location, width: width)
+                #endif
             }
             .gesture(
                 MagnifyGesture().onEnded { v in
@@ -618,12 +663,76 @@ private struct PlayerChrome: View {
         pendingSeek = 0
     }
 
+    #if os(macOS)
+    /// A click plays or pauses, as in QuickTime Player; a double click is for the window and goes full screen,
+    /// putting back what its first click did.
+    private func handleClick() {
+        if panel != nil { panel = nil; return }
+        let canToggle = !engine.didFinish && engine.errorText == nil
+        if let last = lastClick, Date().timeIntervalSince(last) < NSEvent.doubleClickInterval {
+            lastClick = nil
+            if canToggle { engine.togglePlay() }
+            presenter.toggleFullScreen()
+            return
+        }
+        lastClick = Date()
+        if canToggle { engine.togglePlay() } else { reveal() }
+    }
+
+    /// Moving the pointer over the video brings the controls up and keeps them up, as on every Mac player.
+    private func pointerMoved() {
+        let now = Date()
+        guard !showControls || now.timeIntervalSince(pointerClock.last) > 0.5 else { return }
+        pointerClock.last = now
+        reveal()
+    }
+
+    private func pointerLeft() {
+        guard engine.wantsToPlay, !engine.didFinish, panel == nil, scrub == nil, versions == nil, !importing else { return }
+        hideTask?.cancel()
+        showControls = false
+    }
+
+    /// What the Playback menu and its keys do; nothing while something is open over the video.
+    private var menuActions: PlayerActions? {
+        guard panel == nil, versions == nil, !importing, engine.errorText == nil else { return nil }
+        let canSeek = !engine.didFinish && engine.duration > 0
+        let skip = showsSkip ? activeSkip : nil
+        return PlayerActions(
+            isPlaying: engine.isPlaying,
+            togglePlay: { engine.togglePlay() },
+            seek: { forward in if canSeek { addSeek(forward: forward) } },
+            skipTitle: skip.map { skipTitle($0.kind) },
+            skip: {
+                guard let s = activeSkip else { return }
+                engine.seek(to: previews.keyframeTime(after: s.end, within: 1.5) ?? s.end)
+                scheduleHide()
+            },
+            hasNext: upNext != nil && !resolvingNext,
+            next: { playNext() },
+            tracks: { panel = .tracks },
+            chapters: engine.chapters.count > 1 ? { panel = .chapters } : nil,
+            episodes: episodesAvailable ? { panel = .episodes } : nil,
+            isFilled: fill,
+            toggleFill: engine.videoSize.width > 0 ? { fill.toggle() } : nil,
+            pictureInPicture: engine.canPictureInPicture ? { engine.togglePictureInPicture() } : nil,
+            isFullScreen: presenter.isFullScreen)
+    }
+    #endif
+
+    private func close() {
+        if let closePlayer { closePlayer() } else { dismiss() }
+    }
+
     // MARK: top
 
-    /// Leave on the leading side; where the picture goes on the trailing side.
+    /// Leave on the leading side; where the picture goes on the trailing side. The Mac's window has its own close
+    /// button there, and goes full screen instead of to a TV.
     private var topBar: some View {
         HStack(alignment: .center, spacing: Space.m) {
-            PlayerIconButton(systemImage: "xmark", label: "Close") { dismiss() }
+            #if os(iOS)
+            PlayerIconButton(systemImage: "xmark", label: "Close") { close() }
+            #endif
             Spacer(minLength: 0)
             PlayerToolbar {
                 if engine.canPictureInPicture && !engine.isOnTV {
@@ -632,11 +741,20 @@ private struct PlayerChrome: View {
                     }
                     .accessibilityLabel("Picture in Picture")
                 }
+                #if os(iOS)
                 AirPlayButton()
                     .frame(width: PlayerMetrics.control, height: PlayerMetrics.control)
                     .accessibilityLabel("AirPlay")
+                #else
+                Button { presenter.toggleFullScreen() } label: {
+                    PlayerGlyph(systemImage: presenter.isFullScreen
+                                ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+                }
+                .accessibilityLabel(presenter.isFullScreen ? "Exit Full Screen" : "Full Screen")
+                #endif
             }
         }
+        .modifier(PointerRest(isOn: $pointerOnControls))
     }
 
     // MARK: center
@@ -731,6 +849,7 @@ private struct PlayerChrome: View {
                 .foregroundStyle(.white.opacity(0.7))
             }
         }
+        .modifier(PointerRest(isOn: $pointerOnControls))
     }
 
     private var displayedTime: Double { scrub.map { $0 * engine.duration } ?? engine.currentTime }
@@ -840,10 +959,12 @@ private struct PlayerChrome: View {
                     Label("Sleep Timer", systemImage: sleep == .off ? "moon" : "moon.fill")
                 }
                 .pickerStyle(.menu)
+                #if os(iOS)
                 Button {
                     locked = true
                     flashUnlock()
                 } label: { Label("Lock Controls", systemImage: "lock") }
+                #endif
             }
         } label: {
             PlayerGlyph(systemImage: "ellipsis")
@@ -1180,7 +1301,7 @@ private struct PlayerChrome: View {
                 Label("Watch Again", systemImage: "arrow.counterclockwise")
             }
             .buttonStyle(.glass)
-            Button { dismiss() } label: {
+            Button { close() } label: {
                 Label("Done", systemImage: "checkmark")
             }
             .buttonStyle(.glassProminent)
@@ -1325,7 +1446,7 @@ private struct PlayerChrome: View {
                     }
                     .buttonStyle(.glassProminent)
                 }
-                Button { dismiss() } label: {
+                Button { close() } label: {
                     Text("Close").frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.glass)
@@ -1352,7 +1473,7 @@ private struct PlayerChrome: View {
             try? await Task.sleep(for: .seconds(4))
             while !Task.isCancelled {
                 guard engine.wantsToPlay, !engine.didFinish, !locked else { return }
-                if panel == nil, scrub == nil, versions == nil, !importing {
+                if panel == nil, scrub == nil, versions == nil, !importing, !pointerOnControls {
                     showControls = false
                     return
                 }
@@ -1367,5 +1488,23 @@ private struct PlayerChrome: View {
             try? await Task.sleep(for: .seconds(6))
             withAnimation(Motion.role(Motion.exit, reduce: reduceMotion)) { showResumed = false }
         }
+    }
+}
+
+/// When the pointer last moved over the video; kept out of view state so moving it doesn't redraw the player.
+private final class PointerClock {
+    var last = Date.distantPast
+}
+
+/// Tracks whether the Mac's pointer rests on a group of controls; touch has no such thing.
+private struct PointerRest: ViewModifier {
+    @Binding var isOn: Bool
+
+    func body(content: Content) -> some View {
+        #if os(macOS)
+        content.onHover { isOn = $0 }
+        #else
+        content
+        #endif
     }
 }

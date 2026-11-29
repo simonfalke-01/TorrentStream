@@ -40,7 +40,7 @@ struct LibraryView: View {
                 }
             }
             .navigationTitle("Library")
-            .navigationBarTitleDisplayMode(.inline)
+            .inlineNavigationTitle()
             .toolbar {
                 ToolbarItem(placement: .principal) {
                     Picker("Library", selection: $pane) {
@@ -52,7 +52,7 @@ struct LibraryView: View {
                     .fixedSize()
                 }
                 if pane == .list {
-                    ToolbarItem(placement: .topBarTrailing) {
+                    ToolbarItem(placement: .trailingBar) {
                         Menu {
                             Picker("Sort By", selection: $sort) {
                                 ForEach(LibrarySort.allCases) { Text($0.title).tag($0.rawValue) }
@@ -68,8 +68,8 @@ struct LibraryView: View {
                 // "New Episode" needs each saved show's episodes.
                 shows.refreshMyList()
             }
-            .fullScreenCover(item: $playing) { req in PlayerScreen(request: req) }
-            .fullScreenCover(item: $launch) { PlaybackLauncher(launch: $0) }
+            .playerCover(item: $playing) { req in PlayerScreen(request: req) }
+            .playerCover(item: $launch) { PlaybackLauncher(launch: $0) }
             .exportSheet($export)
             .removeTitleDialog(item: $pendingRemoval, export: $export)
         }
@@ -101,7 +101,7 @@ struct LibraryView: View {
     private var listContent: some View {
         if shows.myList.isEmpty && model.items.isEmpty {
             ContentUnavailableView("Nothing Saved Yet", systemImage: "plus.square.on.square",
-                                   description: Text("Tap + on a show to keep it here."))
+                                   description: Text("\(Pointer.tap) + on a show to keep it here."))
         } else {
             ScrollView {
                 LazyVGrid(columns: columns, spacing: Space.l) {

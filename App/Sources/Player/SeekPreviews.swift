@@ -3,7 +3,11 @@ import CoreMedia
 import Foundation
 import MediaKit
 import TorrentKit
+#if os(iOS)
 import UIKit
+#else
+import AppKit
+#endif
 import VideoToolbox
 
 /// Thumbnails for the seek bar, built from the torrent a keyframe at a time: the container index (Matroska Cues or
@@ -42,7 +46,7 @@ final class SeekPreviews: ObservableObject {
 
     private var index: (any KeyframeIndex)?
     private var decoder: PreviewDecoder?
-    private var images: [Int: UIImage] = [:]
+    private var images: [Int: PlatformImage] = [:]
     /// (time, keyframe) of every image, by time.
     private var times: [(time: Double, key: Int)] = []
     private var focusKeys: [Int] = []
@@ -178,7 +182,7 @@ final class SeekPreviews: ObservableObject {
 
     /// The preview nearest `seconds`, if one is close enough to stand for that spot: within `tolerance` seconds,
     /// or by default half the spacing previews have filled in to (at least 15 s).
-    func image(at seconds: Double, tolerance: Double? = nil) -> UIImage? {
+    func image(at seconds: Double, tolerance: Double? = nil) -> PlatformImage? {
         guard !times.isEmpty else { return nil }
         var lo = 0, hi = times.count
         while lo < hi {
@@ -260,7 +264,7 @@ final class SeekPreviews: ObservableObject {
 
     private func deliver(key: Int, time: Double, image: CGImage, focused: Bool) {
         guard !stopped, images[key] == nil else { return }
-        images[key] = UIImage(cgImage: image)
+        images[key] = PlatformImage(cgImage: image)
         let at = times.firstIndex { $0.time > time } ?? times.count
         times.insert((time, key), at: at)
         if focused && !backgroundKeys.contains(key) {

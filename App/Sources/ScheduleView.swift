@@ -25,7 +25,7 @@ struct ScheduleView: View {
             content
                 .navigationTitle("Schedule")
                 .toolbar {
-                    ToolbarItem(placement: .topBarTrailing) {
+                    ToolbarItem(placement: .trailingBar) {
                         Menu {
                             Picker("Show", selection: $myListOnly) {
                                 Text("All Shows").tag(false)
@@ -123,7 +123,7 @@ private struct DayStrip: View {
                     .font(.title3.weight(.semibold))
                     .monospacedDigit()
             }
-            .foregroundStyle(selected ? Color(uiColor: .systemBackground) : today ? Color.accentColor : Color.primary)
+            .foregroundStyle(selected ? Color.platformBackground : today ? Color.accentColor : Color.primary)
             .frame(width: 52, height: 60)
             .background(selected ? Color.primary : Color.clear, in: .rect(cornerRadius: Radius.medium))
             .contentShape(.rect)

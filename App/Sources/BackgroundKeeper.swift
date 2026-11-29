@@ -1,5 +1,6 @@
 import AVFoundation
 
+#if os(iOS)
 /// Keeps the app running while downloads are pending and it's off screen. iOS suspends an app shortly after it leaves
 /// the screen unless it is playing audio, so a silent loop plays, mixed with whatever else is playing.
 @MainActor
@@ -66,3 +67,14 @@ final class BackgroundKeeper {
         return d
     }()
 }
+#else
+/// A Mac app keeps running with its windows closed or behind others (the app delegate holds off App Nap), so
+/// there is nothing to keep awake.
+@MainActor
+final class BackgroundKeeper {
+    var isRunning: Bool { false }
+    var stayedAwake: Bool { false }
+    func start() {}
+    func stop(playing: Bool) {}
+}
+#endif

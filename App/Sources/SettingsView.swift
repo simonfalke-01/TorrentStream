@@ -1,7 +1,7 @@
 import SwiftUI
 import TorrentKit
 
-/// Opened from the gear button on Home.
+/// Opened from the gear button on Home; on the Mac, from the app menu.
 struct SettingsView: View {
     @EnvironmentObject var model: AppModel
     @EnvironmentObject var shows: ShowsModel
@@ -50,7 +50,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Streaming")
                 } footer: {
-                    Text("Play picks the closest match that starts quickly. To choose a specific version, touch and hold an episode.")
+                    Text("Play picks the closest match that starts quickly. To choose a specific version, \(Pointer.menuGesture) an episode.")
                 }
                 .onChange(of: resolution) { shows.preferencesChanged() }
                 .onChange(of: preferDub) { shows.preferencesChanged() }
@@ -68,8 +68,7 @@ struct SettingsView: View {
                     LabeledContent("Nyaa Address") {
                         TextField("nyaa.si", text: $nyaaAddress)
                             .multilineTextAlignment(.trailing)
-                            .keyboardType(.URL)
-                            .textInputAutocapitalization(.never)
+                            .urlEntry()
                             .autocorrectionDisabled()
                             .submitLabel(.done)
                     }
@@ -128,13 +127,16 @@ struct SettingsView: View {
                     Text("The log times each step of starting and seeking, to explain a slow start.")
                 }
             }
+            .formStyle(.grouped)
             .navigationTitle("Settings")
-            .navigationBarTitleDisplayMode(.inline)
+            .inlineNavigationTitle()
+            #if os(iOS)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done", role: .confirm) { dismiss() }
                 }
             }
+            #endif
             .onAppear { model.refreshStorage() }
             .confirmationDialog("Remove every title added by link?", isPresented: $confirmClear, titleVisibility: .visible) {
                 Button("Remove All", role: .destructive) { model.removeAll() }
@@ -149,5 +151,8 @@ struct SettingsView: View {
                 Text("Episodes stream again when you play them.")
             }
         }
+        #if os(macOS)
+        .frame(width: 540, height: 660)
+        #endif
     }
 }

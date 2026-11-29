@@ -13,7 +13,7 @@ final class PlaybackTrace: @unchecked Sendable {
     private let maxLines = 4000
 
     private init() {
-        let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        let dir = AppDirectory.caches
         fileURL = dir.appendingPathComponent("playback-trace.log")
         if let old = try? String(contentsOf: fileURL, encoding: .utf8) {
             lines = old.split(separator: "\n", omittingEmptySubsequences: true).suffix(maxLines / 2).map(String.init)

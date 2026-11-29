@@ -1,5 +1,7 @@
 import SwiftUI
+#if os(iOS)
 import UIKit
+#endif
 import TorrentKit
 import CatalogKit
 import SourceKit
@@ -38,7 +40,9 @@ final class DownloadsModel: ObservableObject {
     private var ticker: Task<Void, Never>?
     /// Torrent objects each download's file was marked wanted on, so it's marked once per torrent.
     private var marked: [String: ObjectIdentifier] = [:]
+    #if os(iOS)
     private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
+    #endif
     private let keeper = BackgroundKeeper()
 
     /// Live transfer numbers, kept apart so only the download manager redraws every second.
@@ -54,7 +58,7 @@ final class DownloadsModel: ObservableObject {
     init(app: AppModel, shows: ShowsModel) {
         self.app = app
         self.shows = shows
-        fileURL = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        fileURL = AppDirectory.support
             .appendingPathComponent("TorrentStream/downloads.json")
         library = (try? Data(contentsOf: fileURL)).map(DownloadLibrary.decode) ?? DownloadLibrary()
         // An attempt cut short by the app closing starts over.
@@ -626,6 +630,7 @@ final class DownloadsModel: ObservableObject {
         guard library.records.contains(where: { $0.state.isPending }) else { return }
         // Downloads go on while other apps are used: iOS keeps an app playing audio running.
         if !app.isPlayingAnything { keeper.start() }
+        #if os(iOS)
         guard backgroundTask == .invalid else { return }
         backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "Downloads") { [weak self] in
             MainActor.assumeIsolated {
@@ -634,6 +639,7 @@ final class DownloadsModel: ObservableObject {
                 self?.endBackgroundTask()
             }
         }
+        #endif
     }
 
     /// Call before the engine is told the app is back, so peers are kept when the app never stopped.
@@ -646,9 +652,11 @@ final class DownloadsModel: ObservableObject {
     }
 
     private func endBackgroundTask() {
+        #if os(iOS)
         guard backgroundTask != .invalid else { return }
         UIApplication.shared.endBackgroundTask(backgroundTask)
         backgroundTask = .invalid
+        #endif
     }
 }
 

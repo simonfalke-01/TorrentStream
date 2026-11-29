@@ -175,7 +175,7 @@ final class ShowsModel: ObservableObject {
 
     init(app: AppModel) {
         self.app = app
-        baseURL = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        baseURL = AppDirectory.support
             .appendingPathComponent("TorrentStream", isDirectory: true)
         try? FileManager.default.createDirectory(at: detailsDirectory, withIntermediateDirectories: true)
         restore()

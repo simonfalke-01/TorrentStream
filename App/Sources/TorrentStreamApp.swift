@@ -1,7 +1,10 @@
 import SwiftUI
+#if os(iOS)
 import AVFoundation
+#endif
 import TorrentKit
 
+#if os(iOS)
 @main
 struct TorrentStreamApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
@@ -48,6 +51,7 @@ struct TorrentStreamApp: App {
         }
     }
 }
+#endif
 
 struct RootView: View {
     @EnvironmentObject var model: AppModel
@@ -67,7 +71,7 @@ struct RootView: View {
                 SearchView()
             }
         }
-        .tabBarMinimizeBehavior(.onScrollDown)
+        .modifier(RootTabStyle())
         .preferredColorScheme(.dark)
         .overlay(alignment: .top) {
             if let toast = model.toast {
@@ -80,5 +84,19 @@ struct RootView: View {
         .alert(model.errorMessage ?? "", isPresented: Binding(get: { model.errorMessage != nil }, set: { if !$0 { model.errorMessage = nil } })) {
             Button("OK", role: .cancel) {}
         }
+    }
+}
+
+/// The tab bar shrinks while scrolling on iPhone; on the Mac the tabs live in a sidebar, and the main window takes
+/// magnet links and .torrent files from the menus and from drops.
+private struct RootTabStyle: ViewModifier {
+    func body(content: Content) -> some View {
+        #if os(iOS)
+        content.tabBarMinimizeBehavior(.onScrollDown)
+        #else
+        content
+            .tabViewStyle(.sidebarAdaptable)
+            .modifier(MacOpenHandling())
+        #endif
     }
 }

@@ -1,8 +1,13 @@
 import SwiftUI
+#if os(iOS)
 import UIKit
 import Photos
+#else
+import AppKit
+#endif
 import TorrentKit
 
+#if os(iOS)
 /// "Save to Files": exports copies of finished files through the system document picker.
 struct DocumentExporter: UIViewControllerRepresentable {
     let urls: [URL]
@@ -25,6 +30,7 @@ struct DocumentExporter: UIViewControllerRepresentable {
         func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) { onComplete(false) }
     }
 }
+#endif
 
 /// Files waiting to be exported; drives the `.sheet(item:)` that shows `DocumentExporter`.
 struct ExportItem: Identifiable {
@@ -39,6 +45,7 @@ extension View {
     }
 }
 
+#if os(iOS)
 private struct ExportSheet: ViewModifier {
     @EnvironmentObject var model: AppModel
     @Binding var item: ExportItem?
@@ -52,6 +59,62 @@ private struct ExportSheet: ViewModifier {
         }
     }
 }
+#else
+/// "Save a Copy…": the save panel for one file, a folder chooser for several; the copy runs off the main thread,
+/// since a video is gigabytes.
+private struct ExportSheet: ViewModifier {
+    @EnvironmentObject var model: AppModel
+    @Binding var item: ExportItem?
+
+    func body(content: Content) -> some View {
+        content.onChange(of: item?.id) { _, id in
+            guard id != nil, let e = item else { return }
+            item = nil
+            export(e.urls)
+        }
+    }
+
+    private func export(_ urls: [URL]) {
+        var targets: [(from: URL, to: URL)] = []
+        if urls.count == 1, let url = urls.first {
+            let panel = NSSavePanel()
+            panel.nameFieldStringValue = url.lastPathComponent
+            panel.canCreateDirectories = true
+            guard panel.runModal() == .OK, let dest = panel.url else { return }
+            targets = [(url, dest)]
+        } else {
+            let panel = NSOpenPanel()
+            panel.canChooseDirectories = true
+            panel.canChooseFiles = false
+            panel.canCreateDirectories = true
+            panel.prompt = "Save Here"
+            panel.message = "Choose where to save \(urls.count) videos."
+            guard panel.runModal() == .OK, let folder = panel.url else { return }
+            targets = urls.map { ($0, folder.appendingPathComponent($0.lastPathComponent)) }
+        }
+        let count = targets.count
+        let model = self.model
+        Task.detached(priority: .userInitiated) {
+            var failure: String?
+            for t in targets {
+                do {
+                    if FileManager.default.fileExists(atPath: t.to.path) { try FileManager.default.removeItem(at: t.to) }
+                    try FileManager.default.copyItem(at: t.from, to: t.to)
+                } catch {
+                    failure = error.localizedDescription
+                }
+            }
+            await MainActor.run {
+                if let failure {
+                    model.errorMessage = failure
+                } else {
+                    model.showToast(count == 1 ? "Saved a copy" : "Saved \(count) copies", systemImage: "folder")
+                }
+            }
+        }
+    }
+}
+#endif
 
 /// Long-press actions for one episode or movie file.
 struct EpisodeMenu: View {
@@ -70,16 +133,24 @@ struct EpisodeMenu: View {
         // A fully loaded video can be kept outside the app.
         if isComplete, let url = model.localURL(item.torrent, file) {
             Section {
+                #if os(iOS)
                 Button { export = ExportItem(urls: [url]) } label: { Label("Save to Files", systemImage: "folder") }
                 if PhotoSaver.canSave(file) {
                     Button { model.saveToPhotos(item.torrent, file) } label: { Label("Save to Photos", systemImage: "photo") }
                 }
+                #else
+                Button { export = ExportItem(urls: [url]) } label: { Label("Save a Copy…", systemImage: "square.and.arrow.down") }
+                Button { NSWorkspace.shared.activateFileViewerSelecting([url]) } label: {
+                    Label("Show in Finder", systemImage: "folder")
+                }
+                #endif
             }
         }
         Button { model.copyStreamLink(item.torrent, file) } label: { Label("Copy Stream Link", systemImage: "link") }
     }
 }
 
+#if os(iOS)
 enum PhotoSaver {
     enum SaveError: LocalizedError {
         case denied, incompatible
@@ -104,3 +175,4 @@ enum PhotoSaver {
         }
     }
 }
+#endif

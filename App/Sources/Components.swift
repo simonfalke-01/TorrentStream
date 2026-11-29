@@ -153,7 +153,7 @@ struct PrimaryPlayButtonStyle: ButtonStyle {
             .labelStyle(.titleAndIcon)
             .padding(.horizontal, Space.xl)
             .frame(maxWidth: fullWidth ? .infinity : nil, minHeight: Metrics.playButtonHeight)
-            .foregroundStyle(Color(uiColor: .systemBackground))
+            .foregroundStyle(Color.platformBackground)
             .background(Color.primary, in: .capsule)
             .opacity(isEnabled ? (configuration.isPressed ? 0.75 : 1) : 0.35)
             .contentShape(.capsule)

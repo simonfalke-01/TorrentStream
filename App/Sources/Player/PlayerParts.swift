@@ -114,7 +114,7 @@ struct StreamScrubber: View {
     /// The chapter at a fraction, for the drag bubble.
     var chapterName: (Double) -> String? = { _ in nil }
     /// The picture at a time in seconds, for the drag bubble; nil when this video gets no previews.
-    var preview: ((Double) -> UIImage?)? = nil
+    var preview: ((Double) -> PlatformImage?)? = nil
     /// Height over width of the video, so the preview's frame doesn't change shape when its picture arrives.
     var previewAspect: CGFloat = 9 / 16
     @Binding var scrub: Double?
@@ -231,11 +231,11 @@ struct StreamScrubber: View {
         }
     }
 
-    private func previewImage(_ image: UIImage?) -> some View {
+    private func previewImage(_ image: PlatformImage?) -> some View {
         ZStack {
             Rectangle().fill(.black.opacity(0.35))
             if let image {
-                Image(uiImage: image)
+                Image(platformImage: image)
                     .resizable()
                     .aspectRatio(contentMode: .fill)
                     .transition(.opacity)

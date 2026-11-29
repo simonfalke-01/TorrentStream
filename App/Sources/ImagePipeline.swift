@@ -1,5 +1,9 @@
 import SwiftUI
+#if os(iOS)
 import UIKit
+#else
+import AppKit
+#endif
 import ImageIO
 import CatalogKit
 
@@ -10,7 +14,7 @@ import CatalogKit
 final class ImagePipeline: @unchecked Sendable {
     static let shared = ImagePipeline()
 
-    private let memory = NSCache<NSString, UIImage>()
+    private let memory = NSCache<NSString, PlatformImage>()
     private let session: URLSession
     private let directory: URL
     private let lock = NSLock()
@@ -28,7 +32,7 @@ final class ImagePipeline: @unchecked Sendable {
         config.httpMaximumConnectionsPerHost = 8
         config.timeoutIntervalForRequest = 20
         session = URLSession(configuration: config)
-        directory = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        directory = AppDirectory.caches
             .appendingPathComponent("Images", isDirectory: true)
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let dir = directory
@@ -48,27 +52,26 @@ final class ImagePipeline: @unchecked Sendable {
     }
 
     /// A decoded image for exactly this size, if in memory.
-    func cached(_ url: URL, pixels: CGSize) -> UIImage? {
+    func cached(_ url: URL, pixels: CGSize) -> PlatformImage? {
         memory.object(forKey: key(url, Self.bucket(pixels)))
     }
 
     /// Whatever decode of the image is in memory, for the first frame of a view.
-    func anyCached(_ url: URL) -> UIImage? {
+    func anyCached(_ url: URL) -> PlatformImage? {
         guard let k = lock.withLock({ latest[url] }) else { return nil }
         return memory.object(forKey: k)
     }
 
-    private func remember(_ image: UIImage, _ url: URL, _ pixels: CGSize) {
+    private func remember(_ image: PlatformImage, _ url: URL, _ pixels: CGSize) {
         let k = key(url, pixels)
-        let cg = image.cgImage
-        memory.setObject(image, forKey: k, cost: (cg?.bytesPerRow ?? 0) * (cg?.height ?? 0))
+        memory.setObject(image, forKey: k, cost: image.decodedCost)
         lock.withLock { latest[url] = k }
     }
 
     // MARK: loading
 
     /// The image decoded to cover `pixels` (aspect fill), never larger than the original.
-    func image(_ url: URL, pixels: CGSize, priority: Float = URLSessionTask.highPriority) async -> UIImage? {
+    func image(_ url: URL, pixels: CGSize, priority: Float = URLSessionTask.highPriority) async -> PlatformImage? {
         let size = Self.bucket(pixels)
         if let hit = memory.object(forKey: key(url, size)) { return hit }
         guard let data = try? await data(url, priority: priority) else { return nil }
@@ -131,7 +134,7 @@ final class ImagePipeline: @unchecked Sendable {
 
     /// Decodes straight to a bitmap of the needed size: ImageIO reads only what it needs from the JPEG, and the
     /// result is drawn without further work on the main thread.
-    static func decode(_ data: Data, fill pixels: CGSize) -> UIImage? {
+    static func decode(_ data: Data, fill pixels: CGSize) -> PlatformImage? {
         guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary) else {
             return nil
         }
@@ -149,7 +152,7 @@ final class ImagePipeline: @unchecked Sendable {
             kCGImageSourceThumbnailMaxPixelSize: max(1, Int(maxSide.rounded(.up))),
         ]
         guard let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
-        return UIImage(cgImage: cg)
+        return PlatformImage(cgImage: cg)
     }
 
     // MARK: disk
@@ -183,7 +186,7 @@ final class ImagePipeline: @unchecked Sendable {
 struct PipelineImage: View {
     let url: URL
     @Environment(\.displayScale) private var displayScale
-    @State private var image: UIImage?
+    @State private var image: PlatformImage?
     @State private var imageURL: URL?
     @State private var isPreview = false
     @State private var size: CGSize = .zero
@@ -204,7 +207,7 @@ struct PipelineImage: View {
         let shown = imageURL == url ? image : ImagePipeline.shared.anyCached(url)
         ZStack {
             if let shown {
-                Image(uiImage: shown)
+                Image(platformImage: shown)
                     .resizable()
                     .scaledToFill()
                     .transition(.opacity)
@@ -224,7 +227,7 @@ struct PipelineImage: View {
         let showing = (imageURL == url && image != nil) || pipeline.anyCached(url) != nil
         // A tiny version first when the full one has to come over the network.
         let preview = showing || pipeline.isOnDisk(url) ? nil : ImagePipeline.preview(of: url)
-        await withTaskGroup(of: (full: Bool, image: UIImage?).self) { group in
+        await withTaskGroup(of: (full: Bool, image: PlatformImage?).self) { group in
             group.addTask { (true, await pipeline.image(url, pixels: pixels)) }
             if let preview { group.addTask { (false, await pipeline.image(preview, pixels: pixels)) } }
             for await result in group {

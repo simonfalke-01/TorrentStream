@@ -78,7 +78,7 @@ struct ShowView: View {
             .frame(maxWidth: Metrics.contentMaxWidth)
             .frame(maxWidth: .infinity)
         }
-        .navigationBarTitleDisplayMode(.inline)
+        .inlineNavigationTitle()
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Menu { moreMenu } label: { Label("More", systemImage: "ellipsis") }
@@ -91,7 +91,7 @@ struct ShowView: View {
         .refreshable { await load(force: true) }
         // What this page readied goes quiet once it's left; back from the player, it's readied again.
         .onDisappear { if let d = details { shows.stopWarming(d) } }
-        .fullScreenCover(item: $launch, onDismiss: { if let d = details { shows.warm(d) } }) { PlaybackLauncher(launch: $0) }
+        .playerCover(item: $launch, onDismiss: { if let d = details { shows.warm(d) } }) { PlaybackLauncher(launch: $0) }
         .sheet(item: $versions) { target in
             VersionsView(target: target, current: shows.currentVersion(target.details, target.season, target.episode)) { source in
                 // Chosen, not played: Play uses it next.
@@ -766,7 +766,7 @@ struct VersionsView: View {
         NavigationStack {
             content
                 .navigationTitle(forDownload ? "Download a Version" : "Versions")
-                .navigationBarTitleDisplayMode(.inline)
+                .inlineNavigationTitle()
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
                         Button(role: .close) { dismiss() }
@@ -774,6 +774,7 @@ struct VersionsView: View {
                 }
                 .task { await load() }
         }
+        .sheetSize()
         .presentationDetents([.medium, .large])
     }
 
@@ -871,7 +872,7 @@ struct VersionsView: View {
         .buttonStyle(.plain)
         .contextMenu {
             if let magnet = s.result.magnet {
-                Button { UIPasteboard.general.string = magnet } label: { Label("Copy Magnet Link", systemImage: "link") }
+                Button { Pasteboard.copy(magnet) } label: { Label("Copy Magnet Link", systemImage: "link") }
             }
             Link(destination: s.result.pageURL) { Label("Open on Nyaa", systemImage: "safari") }
         } preview: {
@@ -953,7 +954,10 @@ struct PlaybackLauncher: View {
                 }
 
                 VStack(alignment: .leading, spacing: 0) {
+                    // The Mac's player window has its own close button in this corner.
+                    #if os(iOS)
                     PlayerIconButton(systemImage: "xmark", label: "Close") { dismiss() }
+                    #endif
                     Spacer(minLength: 0)
                     titleBlock
                 }

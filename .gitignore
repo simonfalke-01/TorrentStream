@@ -2,6 +2,7 @@
 .swiftpm/
 build/
 build-sim/
+build-mac/
 DerivedData/
 Pods/
 Payload/

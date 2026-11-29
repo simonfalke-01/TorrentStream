@@ -53,7 +53,7 @@ struct DownloadsPane: View {
                     }
                 }
             }
-            .listStyle(.insetGrouped)
+            .groupedList()
             .animation(Motion.standard, value: active.map(\.id))
         }
     }
@@ -295,7 +295,7 @@ struct DownloadDetailView: View {
             }
         }
         .navigationTitle("Download")
-        .navigationBarTitleDisplayMode(.inline)
+        .inlineNavigationTitle()
         .task {
             while !Task.isCancelled {
                 peers = downloads.peers(key)
@@ -308,7 +308,7 @@ struct DownloadDetailView: View {
                 downloads.download(t.details, t.season, t.episode, version: source)
             }
         }
-        .fullScreenCover(item: $launch) { PlaybackLauncher(launch: $0) }
+        .playerCover(item: $launch) { PlaybackLauncher(launch: $0) }
         .confirmationDialog("Cancel this download?", isPresented: $confirmingCancel, titleVisibility: .visible) {
             Button(downloads.record(key)?.state == .completed ? "Delete Download" : "Cancel Download", role: .destructive) {
                 downloads.remove(key)
@@ -451,14 +451,17 @@ private struct PeerRow: View {
 
 // MARK: - A show's downloads
 
-/// The episodes of one show on the device. Tap to play; swipe or Edit to delete.
+/// The episodes of one show on the device. Tap to play; swipe or Edit to delete. On the Mac: double-click to
+/// play, select and press Delete to delete.
 struct ShowDownloadsView: View {
     let show: Show
     @EnvironmentObject var downloads: DownloadsModel
     @EnvironmentObject var shows: ShowsModel
     @State private var launch: EpisodeLaunch?
     @State private var selection: Set<String> = []
+    #if os(iOS)
     @Environment(\.editMode) private var editMode
+    #endif
 
     var body: some View {
         let list = downloads.completed(show: show.id)
@@ -470,59 +473,96 @@ struct ShowDownloadsView: View {
                 List(selection: $selection) {
                     Section {
                         ForEach(list) { r in
-                            Button { launch = EpisodeLaunch(show: r.show, seasonID: r.seasonID, episode: r.episode) } label: {
-                                HStack(spacing: Space.m) {
-                                    DownloadThumb(record: r)
-                                    VStack(alignment: .leading, spacing: Space.xxs) {
-                                        Text(DownloadText.episode(r, details: shows.details[show.id]) ?? title)
-                                            .font(.subheadline.weight(.medium))
-                                            .lineLimit(2)
-                                        if let len = r.release?.length {
-                                            Text(Format.bytes(len))
-                                                .font(.footnote)
-                                                .foregroundStyle(.secondary)
-                                        }
+                            #if os(iOS)
+                            Button { play(r) } label: { row(r, title: title) }
+                                .buttonStyle(.plain)
+                                .tag(r.id)
+                                .contextMenu {
+                                    Button { play(r) } label: {
+                                        Label("Play", systemImage: "play")
                                     }
-                                    Spacer(minLength: 0)
+                                    Button(role: .destructive) { downloads.remove(r.id) } label: {
+                                        Label("Delete Download", systemImage: "trash")
+                                    }
                                 }
-                                .contentShape(.rect)
-                            }
-                            .buttonStyle(.plain)
-                            .tag(r.id)
-                            .contextMenu {
-                                Button { launch = EpisodeLaunch(show: r.show, seasonID: r.seasonID, episode: r.episode) } label: {
-                                    Label("Play", systemImage: "play")
-                                }
-                                Button(role: .destructive) { downloads.remove(r.id) } label: {
-                                    Label("Delete Download", systemImage: "trash")
-                                }
-                            }
+                            #else
+                            row(r, title: title).tag(r.id)
+                            #endif
                         }
                         .onDelete { idx in for i in idx { downloads.remove(list[i].id) } }
                     } footer: {
                         Text("\(Format.episodes(list.count)), \(Format.bytes(list.reduce(Int64(0)) { $0 + ($1.release?.length ?? 0) }))")
                     }
                 }
+                #if os(macOS)
+                .contextMenu(forSelectionType: String.self) { ids in
+                    if ids.count == 1, let r = list.first(where: { ids.contains($0.id) }) {
+                        Button { play(r) } label: { Label("Play", systemImage: "play") }
+                    }
+                    if !ids.isEmpty {
+                        Button(role: .destructive) { delete(ids) } label: {
+                            Label(ids.count == 1 ? "Delete Download" : "Delete \(ids.count) Downloads", systemImage: "trash")
+                        }
+                    }
+                } primaryAction: { ids in
+                    if let r = list.first(where: { ids.contains($0.id) }) { play(r) }
+                }
+                .onDeleteCommand { delete(selection) }
+                #endif
             }
         }
         .navigationTitle(title)
-        .navigationBarTitleDisplayMode(.inline)
+        .inlineNavigationTitle()
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) { EditButton() }
+            #if os(iOS)
+            ToolbarItem(placement: .trailingBar) { EditButton() }
             if editMode?.wrappedValue.isEditing == true {
                 ToolbarItem(placement: .bottomBar) {
-                    Button("Delete", role: .destructive) {
-                        for k in selection { downloads.remove(k) }
-                        selection = []
-                    }
-                    .disabled(selection.isEmpty)
+                    Button("Delete", role: .destructive) { delete(selection) }
+                        .disabled(selection.isEmpty)
                 }
             } else {
                 ToolbarItem(placement: .bottomBar) {
                     NavigationLink(value: Route.show(show)) { Text("Go to Show") }
                 }
             }
+            #else
+            ToolbarItem(placement: .primaryAction) {
+                NavigationLink(value: Route.show(show)) { Text("Go to Show") }
+            }
+            ToolbarItem(placement: .primaryAction) {
+                Button(role: .destructive) { delete(selection) } label: { Label("Delete", systemImage: "trash") }
+                    .disabled(selection.isEmpty)
+            }
+            #endif
         }
-        .fullScreenCover(item: $launch) { PlaybackLauncher(launch: $0) }
+        .playerCover(item: $launch) { PlaybackLauncher(launch: $0) }
+    }
+
+    private func row(_ r: DownloadRecord, title: String) -> some View {
+        HStack(spacing: Space.m) {
+            DownloadThumb(record: r)
+            VStack(alignment: .leading, spacing: Space.xxs) {
+                Text(DownloadText.episode(r, details: shows.details[show.id]) ?? title)
+                    .font(.subheadline.weight(.medium))
+                    .lineLimit(2)
+                if let len = r.release?.length {
+                    Text(Format.bytes(len))
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .contentShape(.rect)
+    }
+
+    private func play(_ r: DownloadRecord) {
+        launch = EpisodeLaunch(show: r.show, seasonID: r.seasonID, episode: r.episode)
+    }
+
+    private func delete(_ ids: Set<String>) {
+        for k in ids { downloads.remove(k) }
+        selection.subtract(ids)
     }
 }

@@ -371,8 +371,10 @@ final class PlaybackEngine: ObservableObject {
     // MARK: lifecycle
 
     func start() {
+        #if os(iOS)
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
         try? AVAudioSession.sharedInstance().setActive(true)
+        #endif
         startedAt = Date()
         player.play()
         isPlaying = true
@@ -380,6 +382,7 @@ final class PlaybackEngine: ObservableObject {
             Task { @MainActor in self?.poll() }
         }
         // Posted on the main thread (AVAudioSession.interruptionNotification).
+        #if os(iOS)
         interruptionObserver = NotificationCenter.default.addObserver(
             forName: AVAudioSession.interruptionNotification, object: AVAudioSession.sharedInstance(), queue: .main
         ) { [weak self] note in
@@ -392,6 +395,7 @@ final class PlaybackEngine: ObservableObject {
                 self.audioInterrupted(began: type == .began, shouldResume: options.contains(.shouldResume))
             }
         }
+        #endif
     }
 
     func shutdown() {
@@ -611,7 +615,7 @@ final class PlaybackEngine: ObservableObject {
     /// frame libVLC gives it) or the decoder stops producing pictures. Checked about once a second while the
     /// app is on screen and the video should be moving.
     private func checkVideo() {
-        guard UIApplication.shared.applicationState == .active, hasPlayed, !restarting, !didFinish,
+        guard AppActivity.isActive, hasPlayed, !restarting, !didFinish,
               videoTrackAway == nil, !isPictureInPicture, !output.isPiPEngaged else {
             videoStats = nil
             return
@@ -666,7 +670,7 @@ final class PlaybackEngine: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
             MainActor.assumeIsolated {
                 // Gone to the background meanwhile: the picture comes back with the app.
-                guard let self, self.videoTrackAway == id, UIApplication.shared.applicationState != .background else { return }
+                guard let self, self.videoTrackAway == id, !AppActivity.isInBackground else { return }
                 self.videoTrackAway = nil
                 self.restoreVideoTrack(id)
             }
@@ -741,7 +745,7 @@ final class PlaybackEngine: ObservableObject {
             playRequest = (Date(), player.time.intValue, Date().timeIntervalSince(foregroundAt) < 30)
         }
         // Started from the Lock Screen: the picture stays off until the app is back, as when it left playing.
-        if UIApplication.shared.applicationState == .background { hideVideoWhileAway() }
+        if AppActivity.isInBackground { hideVideoWhileAway() }
         player.play()
         isPlaying = true
     }
@@ -968,7 +972,7 @@ final class PlaybackEngine: ObservableObject {
     private func pictureInPictureChanged(_ active: Bool) {
         isPictureInPicture = active
         // PiP closed while the app is away: the picture would otherwise go on drawing in the background.
-        if !active, !restoringFromPiP, isPlaying, UIApplication.shared.applicationState == .background {
+        if !active, !restoringFromPiP, isPlaying, AppActivity.isInBackground {
             hideVideoWhileAway()
         }
         restoringFromPiP = false
@@ -1071,11 +1075,13 @@ final class PlaybackEngine: ObservableObject {
     /// Takes the audio back after another app or a call had it. Only when about to play: activating a playback
     /// session stops other apps' audio.
     private func activateAudioSession() {
+        #if os(iOS)
         do {
             try AVAudioSession.sharedInstance().setActive(true)
         } catch {
             PlaybackTrace.shared.mark("audio session didn't activate: \(error.localizedDescription)")
         }
+        #endif
     }
 
     /// A call, an alarm or another app's audio. libVLC only mutes itself (its audio output corks), so pause, and
@@ -1218,6 +1224,10 @@ final class NowPlaying {
         info[MPMediaItemPropertyPlaybackDuration] = engine.duration
         info[MPNowPlayingInfoPropertyPlaybackRate] = engine.isPlaying ? Double(engine.rate) : 0
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+        #if os(macOS)
+        // The Mac's Now Playing menu goes by the playback state rather than the rate.
+        MPNowPlayingInfoCenter.default().playbackState = engine.isPlaying ? .playing : .paused
+        #endif
     }
 
     func deactivate() {
@@ -1230,5 +1240,8 @@ final class NowPlaying {
         timer?.invalidate()
         timer = nil
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+        #if os(macOS)
+        MPNowPlayingInfoCenter.default().playbackState = .stopped
+        #endif
     }
 }

@@ -153,7 +153,7 @@ final class AppModel: ObservableObject {
     private var dormantInfo: [String: TorrentInfo] = [:]
     /// .torrent files of releases found for episodes, by download URL.
     let torrentFiles = TorrentFileStore(
-        directory: FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        directory: AppDirectory.caches
             .appendingPathComponent("TorrentFiles", isDirectory: true))
 
     private struct SavedEntry: Codable {
@@ -177,7 +177,7 @@ final class AppModel: ObservableObject {
             SettingsKey.preferredResolution: 1080,
             SettingsKey.preferDub: false,
         ])
-        baseURL = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        baseURL = AppDirectory.support
             .appendingPathComponent("TorrentStream", isDirectory: true)
         try? FileManager.default.createDirectory(at: baseURL.appendingPathComponent("torrents"), withIntermediateDirectories: true)
         client = TorrentClient(
@@ -965,6 +965,7 @@ final class AppModel: ObservableObject {
         torrent.localURL(fileIndex: file.index)
     }
 
+    #if os(iOS)
     func saveToPhotos(_ torrent: Torrent, _ file: TorrentFile) {
         guard let url = localURL(torrent, file) else { return }
         Task {
@@ -976,14 +977,15 @@ final class AppModel: ObservableObject {
             }
         }
     }
+    #endif
 
     func copyStreamLink(_ torrent: Torrent, _ file: TorrentFile) {
-        UIPasteboard.general.url = client.streamURL(for: torrent, fileIndex: file.index, fileName: file.fileName)
+        Pasteboard.copy(client.streamURL(for: torrent, fileIndex: file.index, fileName: file.fileName))
         showToast("Stream link copied", systemImage: "link")
     }
 
     func copyMagnet(_ torrent: Torrent) {
-        UIPasteboard.general.string = torrent.magnetLink
+        Pasteboard.copy(torrent.magnetLink)
         showToast("Magnet link copied", systemImage: "link")
     }
 

@@ -38,7 +38,7 @@ struct SearchView: View {
                 }
                 .task(id: "\(query)#\(retry)") { await run(query) }
                 .task { await shows.loadRows() }
-                .fullScreenCover(item: $launch) { PlaybackLauncher(launch: $0) }
+                .playerCover(item: $launch) { PlaybackLauncher(launch: $0) }
                 .routeDestinations()
         }
     }
