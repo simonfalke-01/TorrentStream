@@ -247,6 +247,24 @@ private struct PlayerChrome: View {
     }
 
     var body: some View {
+        windowBehaviour(chrome)
+            .sheet(item: $versions) { target in
+                VersionsView(target: target, current: request.torrent.infoHashHex) { source in
+                    versions = nil
+                    switchVersion(target, to: source)
+                }
+            }
+            .fileImporter(isPresented: $importing, allowedContentTypes: [.item], allowsMultipleSelection: false) { result in
+                importSubtitle(result)
+            }
+            .overlay(alignment: .top) {
+                if let toast = model.toast {
+                    ToastView(toast: toast).padding(.top, Space.s)
+                }
+            }
+    }
+
+    private var chrome: some View {
         GeometryReader { geo in
             let landscape = geo.size.width > geo.size.height
             let compact = geo.size.width < PlayerMetrics.compactWidth
@@ -314,14 +332,6 @@ private struct PlayerChrome: View {
             }
             .frame(width: geo.size.width, height: geo.size.height)
         }
-        #if os(macOS)
-        .onContinuousHover { phase in
-            switch phase {
-            case .active: pointerMoved()
-            case .ended: pointerLeft()
-            }
-        }
-        #endif
         .foregroundStyle(.white)
         .animation(Motion.role(Motion.standard, reduce: reduceMotion), value: showControls)
         .animation(Motion.role(Motion.standard, reduce: reduceMotion), value: panel)
@@ -410,40 +420,49 @@ private struct PlayerChrome: View {
         .onChange(of: secondary.text, initial: true) { _, text in engine.output.setSecondarySubtitle(text) }
         .onChange(of: panel) { _, p in if p == nil { scheduleHide() } else { hideTask?.cancel() } }
         .onChange(of: controlsVisible) { _, visible in if !visible { pointerOnControls = false } }
-        #if os(macOS)
-        .onChange(of: showControls || panel != nil || engine.errorText != nil, initial: true) { _, shown in
-            presenter.setTitlebarVisible(shown)
-            // The pointer goes with the controls, until it next moves.
-            if !shown, presenter.ownsPointer { NSCursor.setHiddenUntilMouseMoves(true) }
-        }
-        .onChange(of: engine.videoSize, initial: true) { _, size in presenter.fit(to: size) }
-        .background {
-            // Escape closes what's open over the video, else leaves full screen.
-            Button("") {
-                if panel != nil { panel = nil } else { presenter.exitFullScreen() }
+    }
+
+    #if os(macOS)
+    /// The player's window: the pointer brings the controls up, the title bar and cursor go with them, the window
+    /// takes the video's shape, Escape steps back, and the Playback menu reaches the video.
+    private func windowBehaviour(_ content: some View) -> some View {
+        let chromeShown = showControls || panel != nil || engine.errorText != nil
+        return content
+            .onContinuousHover { phase in
+                switch phase {
+                case .active: pointerMoved()
+                case .ended: pointerLeft()
+                }
             }
+            .onChange(of: chromeShown, initial: true) { _, shown in
+                presenter.setTitlebarVisible(shown)
+                // The pointer goes with the controls, until it next moves.
+                if !shown, presenter.ownsPointer { NSCursor.setHiddenUntilMouseMoves(true) }
+            }
+            .onChange(of: engine.videoSize, initial: true) { _, size in presenter.fit(to: size) }
+            .background { escapeKey }
+            .focusedSceneValue(\.playerActions, menuActions)
+    }
+
+    /// Escape closes what's open over the video, else leaves full screen.
+    private var escapeKey: some View {
+        Button("", action: stepBack)
             .keyboardShortcut(.cancelAction)
             .opacity(0)
             .frame(width: 0, height: 0)
             .accessibilityHidden(true)
-        }
-        .focusedSceneValue(\.playerActions, menuActions)
-        #endif
-        .sheet(item: $versions) { target in
-            VersionsView(target: target, current: request.torrent.infoHashHex) { source in
-                versions = nil
-                switchVersion(target, to: source)
-            }
-        }
-        .fileImporter(isPresented: $importing, allowedContentTypes: [.item], allowsMultipleSelection: false) { result in
-            importSubtitle(result)
-        }
-        .overlay(alignment: .top) {
-            if let toast = model.toast {
-                ToastView(toast: toast).padding(.top, Space.s)
-            }
+    }
+
+    private func stepBack() {
+        if panel != nil {
+            panel = nil
+        } else {
+            presenter.exitFullScreen()
         }
     }
+    #else
+    private func windowBehaviour(_ content: some View) -> some View { content }
+    #endif
 
     private var controlsVisible: Bool { showControls && panel == nil && !locked && engine.errorText == nil }
 
